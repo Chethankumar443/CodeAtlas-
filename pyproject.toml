@@ -58,6 +58,9 @@ Issues = "https://github.com/Chethankumar443/Git-Reverse-Intelligence-System--GR
 [project.scripts]
 gitreverse = "main:main"
 
+[tool.setuptools]
+py-modules = ["main"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*"]

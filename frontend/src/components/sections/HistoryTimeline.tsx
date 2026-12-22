@@ -1,6 +1,17 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { GitBranch, Clock, FileCode2, Trash2, ExternalLink, Search } from 'lucide-react';
+import {
+  SearchIcon,
+  TrashIcon,
+  HistoryIcon,
+  SyncIcon,
+  ArrowUpRightIcon,
+} from '@primer/octicons-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
+import { AgentThinking } from '@/components/ui/agent-thinking';
 import { ApiService } from '../../lib/api';
 import type { SessionHistoryItem } from '../../types';
 
@@ -8,173 +19,195 @@ interface HistoryTimelineProps {
   onSelectHistoryItem: (item: SessionHistoryItem) => void;
 }
 
+function formatRepoSlug(owner?: string, name?: string): string {
+  const n = (name || '').trim();
+  if (!n) return owner || '';
+  if (n.includes('/')) return n;
+  return owner ? `${owner}/${n}` : n;
+}
+
 export const HistoryTimeline: React.FC<HistoryTimelineProps> = ({ onSelectHistoryItem }) => {
   const [items, setItems] = useState<SessionHistoryItem[]>([]);
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [deleting, setDeleting] = useState<string | null>(null);
 
-  const fetchHistory = async (q = '') => {
+  const loadHistory = (search?: string) => {
     setLoading(true);
-    try {
-      const API_BASE = (import.meta as any).env?.PUBLIC_API_URL || 'http://localhost:8000';
-      const url = q ? `${API_BASE}/api/sessions?q=${encodeURIComponent(q)}` : `${API_BASE}/api/sessions`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        const mapped: SessionHistoryItem[] = data.map((r: any) => ({
-          id: String(r.id),
-          repoUrl: r.repo_url,
-          repoName: r.repo_name.split('/').pop() || r.repo_name,
-          owner: r.repo_name.split('/')[0] || '',
-          timestamp: r.created_at,
-          status: r.status,
-          language: r.language,
-          fileCount: r.file_count,
-          licenseSpdx: r.source_license,
-          recreationPromptSnippet: r.generated_prompt?.slice(0, 120) || '',
-          sessionId: r.id,
-        }));
-        setItems(mapped);
-        return;
-      }
-    } catch { /* fallback */ }
-    const fallback = await ApiService.getHistory();
-    setItems(fallback);
+    ApiService.getHistory(search)
+      .then((rows: any[]) => {
+        const normalized: SessionHistoryItem[] = (Array.isArray(rows) ? rows : []).map((r) => {
+          const url = r.repoUrl || r.repo_url || '';
+          const parts = url.split('/').filter(Boolean);
+          const rawRepoName = r.repoName || r.repo_name || 'repository';
+          const cleanRepoName = rawRepoName.includes('/')
+            ? rawRepoName.split('/').pop() || rawRepoName
+            : rawRepoName;
+          const owner =
+            r.owner ||
+            (rawRepoName.includes('/')
+              ? rawRepoName.split('/')[0]
+              : parts.length >= 2
+                ? parts[parts.length - 2]
+                : '');
+          return {
+            id: String(r.id),
+            sessionId: Number(r.id) || undefined,
+            repoUrl: url,
+            repoName: cleanRepoName,
+            owner,
+            language: r.language || 'Unknown',
+            fileCount: r.fileCount ?? r.file_count ?? 0,
+            licenseSpdx: r.license || r.source_license || 'unknown',
+            timestamp: r.createdAt || r.created_at || '',
+            status: r.status || 'completed',
+            recreationPromptSnippet: (r.generated_prompt || '').slice(0, 120),
+          } as SessionHistoryItem;
+        });
+        setItems(normalized);
+      })
+      .catch(() => setItems([]))
+      .finally(() => setLoading(false));
   };
 
-  useEffect(() => { fetchHistory(); }, []);
+  useEffect(() => {
+    loadHistory();
+  }, []);
 
-  const handleDelete = async (item: SessionHistoryItem, e: React.MouseEvent) => {
+  const handleDelete = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    if (!item.sessionId) return;
-    setDeleting(String(item.sessionId));
     try {
-      const API_BASE = (import.meta as any).env?.PUBLIC_API_URL || 'http://localhost:8000';
-      await fetch(`${API_BASE}/api/sessions/${item.sessionId}`, { method: 'DELETE' });
-      setItems((prev) => prev.filter((i) => i.id !== item.id));
-    } finally {
-      setDeleting(null);
-    }
+      await ApiService.deleteSession(id);
+      setItems((prev) => prev.filter((item) => item.id !== id));
+    } catch {}
   };
 
-  const filtered = items.filter((i) =>
-    !search || i.repoName.toLowerCase().includes(search.toLowerCase()) ||
-    i.owner.toLowerCase().includes(search.toLowerCase()) ||
-    i.language.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = items.filter((item) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.repoName.toLowerCase().includes(q) ||
+      item.owner.toLowerCase().includes(q) ||
+      item.language.toLowerCase().includes(q)
+    );
+  });
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-
-      {/* Pane Header */}
-      <div className="pane-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Clock size={13} style={{ color: 'var(--color-cyan)' }} />
-          <span className="pane-title">Analysis History</span>
+    <div className="flex flex-1 flex-col overflow-hidden bg-background">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3">
+        <div className="flex items-baseline gap-2.5">
+          <h2 className="text-[14px] font-semibold tracking-tight text-foreground">History</h2>
+          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+            {filtered.length} {filtered.length === 1 ? 'session' : 'sessions'}
+          </span>
         </div>
-        <div style={{ position: 'relative', width: 220 }}>
-          <Search size={12} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-cyan)', pointerEvents: 'none' }} />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); fetchHistory(e.target.value); }}
-            placeholder="Filter sessions…"
-            className="input input-mono"
-            style={{ paddingLeft: 26, height: 26, fontSize: 11 }}
-          />
+
+        <div className="flex items-center gap-1.5">
+          <div className="relative w-[220px]">
+            <SearchIcon
+              size={13}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter repositories…"
+              size="sm"
+              className="pl-7.5"
+            />
+          </div>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            onClick={() => loadHistory(query)}
+            title="Refresh"
+          >
+            <SyncIcon size={13} className={loading ? 'animate-spin' : ''} />
+          </Button>
         </div>
       </div>
 
-      {/* Pane Scrollable Data Table */}
-      <div className="pane-scroll" style={{ padding: 16 }}>
-        <div className="card" style={{ overflow: 'hidden' }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Repository</th>
-                <th>Language</th>
-                <th>Files</th>
-                <th>License</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={5} style={{ padding: 32, textAlign: 'center', color: 'var(--color-mute)' }}>
-                    Loading session history records…
-                  </td>
-                </tr>
-              ) : filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={5} style={{ padding: 40, textAlign: 'center', color: 'var(--color-mute)' }}>
-                    <div style={{ width: 36, height: 36, background: 'var(--color-elevated)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 8px' }}>
-                      <Clock size={16} style={{ color: 'var(--color-cyan)' }} />
-                    </div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink)' }}>No Sessions Found</div>
-                    <div style={{ fontSize: 11 }}>Analyze a repository to view history records here.</div>
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((item) => (
-                  <tr key={item.id} onClick={() => onSelectHistoryItem(item)}>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <div style={{ width: 22, height: 22, borderRadius: 4, background: 'var(--color-canvas)', border: '1px solid var(--color-hairline)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                          <GitBranch size={11} style={{ color: 'var(--color-cyan)' }} />
+      {/* Table */}
+      <div className="flex-1 overflow-y-auto px-6 py-5 gris-rise">
+        <div className="mx-auto max-w-[960px]">
+          <div className="overflow-hidden rounded-lg border border-border bg-card">
+            {loading ? (
+              <div className="flex items-center justify-center py-16">
+                <AgentThinking label="Loading indexed sessions…" state="searching" compact />
+              </div>
+            ) : filtered.length === 0 ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <HistoryIcon size={18} />
+                  </EmptyMedia>
+                  <EmptyTitle>No sessions found</EmptyTitle>
+                  <EmptyDescription>
+                    {query
+                      ? 'Clear your filter to view all indexed repositories.'
+                      : 'Analyze a repository to populate local history.'}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Repository</TableHead>
+                    <TableHead>Language</TableHead>
+                    <TableHead className="text-right">Files</TableHead>
+                    <TableHead>License</TableHead>
+                    <TableHead>Indexed</TableHead>
+                    <TableHead className="w-[44px]" />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filtered.map((item) => (
+                    <TableRow
+                      key={item.id}
+                      onClick={() => onSelectHistoryItem(item)}
+                      className="group cursor-pointer"
+                    >
+                      <TableCell>
+                        <div className="flex items-center gap-1.5 font-mono text-[12.5px] font-medium text-foreground">
+                          <span>{formatRepoSlug(item.owner, item.repoName)}</span>
+                          <ArrowUpRightIcon
+                            size={12}
+                            className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+                          />
                         </div>
-                        <div>
-                          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink)' }}>
-                            {item.owner}/{item.repoName}
-                          </div>
-                          <div style={{ fontSize: 10, color: 'var(--color-faint)', fontFamily: 'var(--font-mono)' }}>
-                            {item.timestamp}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-                    <td>
-                      <span className="badge badge-blue">{item.language}</span>
-                    </td>
-                    <td>
-                      <span style={{ fontSize: 11, color: 'var(--color-body)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <FileCode2 size={11} /> {item.fileCount}
-                      </span>
-                    </td>
-                    <td>
-                      <span className="badge badge-green">{item.licenseSpdx}</span>
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
-                        <button
-                          onClick={(e) => handleDelete(item, e)}
-                          className="btn btn-ghost"
-                          style={{ height: 24, padding: '0 6px' }}
+                      </TableCell>
+                      <TableCell className="text-[12.5px] text-muted-foreground">
+                        {item.language}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[12px] text-muted-foreground tabular-nums">
+                        {item.fileCount}
+                      </TableCell>
+                      <TableCell className="font-mono text-[11.5px] text-muted-foreground">
+                        {item.licenseSpdx || 'unknown'}
+                      </TableCell>
+                      <TableCell className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                        {item.timestamp || '—'}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                          onClick={(e) => handleDelete(e, item.id)}
                           title="Delete session"
-                          disabled={deleting === String(item.sessionId)}
                         >
-                          <Trash2 size={11} style={{ color: 'var(--color-red)' }} />
-                        </button>
-                        <a
-                          href={item.repoUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="btn btn-ghost"
-                          style={{ height: 24, padding: '0 6px' }}
-                        >
-                          <ExternalLink size={11} />
-                        </a>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                          <TrashIcon size={13} />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </div>
         </div>
       </div>
-
     </div>
   );
 };

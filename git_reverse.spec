@@ -5,13 +5,23 @@ from pathlib import Path
 
 block_cipher = None
 
-# Ensure frontend/dist is included in datas
+ROOT = Path(SPECPATH).resolve()
+FRONTEND_DIST = ROOT / "frontend" / "dist"
+if not (FRONTEND_DIST / "index.html").exists():
+    raise FileNotFoundError(
+        f"Missing built Astro frontend at {FRONTEND_DIST}. "
+        "Run 'npm run build' inside frontend/ (or run scripts/build_release.py) before PyInstaller."
+    )
+
 datas = [
     ('app', 'app'),
-    ('.agents', '.agents'),
-    ('DESIGN-vercel.md', '.'),
     ('frontend/dist', 'frontend/dist'),
 ]
+
+# Include optional assets only if present
+for opt_src, opt_dst in [('.agents', '.agents'), ('DESIGN-vercel.md', '.')]:
+    if (ROOT / opt_src).exists():
+        datas.append((opt_src, opt_dst))
 
 hiddenimports = [
     'app._version',
@@ -32,6 +42,11 @@ hiddenimports = [
     'uvicorn.protocols',
     'uvicorn.protocols.http',
     'uvicorn.protocols.http.auto',
+    'uvicorn.protocols.http.h11_impl',
+    'uvicorn.protocols.http.httptools_impl',
+    'uvicorn.protocols.websockets',
+    'uvicorn.protocols.websockets.auto',
+    'uvicorn.protocols.websockets.websockets_impl',
     'uvicorn.lifespan',
     'uvicorn.lifespan.on',
     'starlette',
@@ -39,8 +54,12 @@ hiddenimports = [
     'starlette.routing',
     'starlette.staticfiles',
     'starlette.responses',
-    'sse_starlette',
-    'sse_starlette.sse',
+    'anyio',
+    'anyio._backends._asyncio',
+    'pydantic',
+    'multipart',
+    'h11',
+    'httptools',
     'websockets',
     'openai',
     'requests',
@@ -48,11 +67,17 @@ hiddenimports = [
     'keyring',
     'keyring.backends',
     'keyring.backends.Windows',
+    'win32ctypes',
     'jinja2',
     'sqlite3',
     'webbrowser',
     'asyncio',
 ]
+
+icon_candidate = ROOT / '.agents' / 'skills' / 'favicon (1)' / 'favicon.ico'
+if not icon_candidate.exists():
+    icon_candidate = ROOT / 'frontend' / 'public' / 'favicon.ico'
+icon_arg = str(icon_candidate) if icon_candidate.exists() else None
 
 a = Analysis(
     ['main.py'],
@@ -83,11 +108,11 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
-    icon='.agents/skills/favicon (1)/favicon.ico',
+    icon=icon_arg,
     disable_windowed_traceback=False,
     target_arch=None,
     codesign_identity=None,

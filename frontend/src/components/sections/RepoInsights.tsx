@@ -1,12 +1,23 @@
 'use client';
 import React, { useEffect, useState } from 'react';
 import {
-  GitBranch, Download, MessageSquare, ChevronRight, ExternalLink, Copy, CheckCheck,
-  ShieldCheck, AlertTriangle
-} from 'lucide-react';
-import { ThinkingOrbs } from '../motion/ThinkingOrbs';
-import { RepoFileTree } from './RepoFileTree';
-import { ApiService } from '../../lib/api';
+  CopyIcon,
+  CheckIcon,
+  CommentDiscussionIcon,
+  DownloadIcon,
+  FileIcon,
+  GitBranchIcon,
+  ShieldCheckIcon,
+  PackageIcon,
+  CodeIcon,
+} from '@primer/octicons-react';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsList, TabsTab, TabsPanel } from '@/components/ui/tabs';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Progress } from '@/components/ui/progress';
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
+import { AgentThinking } from '@/components/ui/agent-thinking';
+import { ApiService, type DependencyItem, type RedactionItem } from '../../lib/api';
 import type { RepositoryAnalysis } from '../../types';
 
 interface RepoInsightsProps {
@@ -14,57 +25,68 @@ interface RepoInsightsProps {
   onOpenChatWithPrompt: (prompt: string) => void;
 }
 
-const LANG_COLORS: Record<string, string> = {
-  Python: '#3572A5', TypeScript: '#3178c6', JavaScript: '#f1e05a',
-  Rust: '#dea584', Go: '#00add8', Java: '#b07219', 'C++': '#f34b7d',
-  'C#': '#178600', Ruby: '#701516', PHP: '#4f5d95', Swift: '#f05138',
-};
+function formatRepoSlug(owner?: string, name?: string): string {
+  const n = (name || '').trim();
+  if (!n) return owner || '';
+  if (n.includes('/')) return n;
+  return owner ? `${owner}/${n}` : n;
+}
 
 export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChatWithPrompt }) => {
-  const [prompt, setPrompt] = useState<string>('');
+  const [promptText, setPromptText] = useState('');
   const [loadingPrompt, setLoadingPrompt] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [exporting, setExporting] = useState<'pdf' | 'markdown' | null>(null);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<'pdf' | 'markdown' | 'agents_md' | null>(null);
 
   useEffect(() => {
-    if (!analysis) return;
-    if ((analysis as any).generatedPrompt) {
-      setPrompt((analysis as any).generatedPrompt);
+    if (!analysis) {
+      setPromptText('');
       return;
     }
+    if ((analysis as any).recreationPrompt) {
+      setPromptText((analysis as any).recreationPrompt);
+      return;
+    }
+    const sid = analysis.sessionId ?? analysis.id;
+    if (!sid) return;
     setLoadingPrompt(true);
-    ApiService.getRecreationPrompt(analysis.id)
-      .then((p) => setPrompt(p.systemPrompt))
+    ApiService.getRecreationPrompt(String(sid))
+      .then((res: any) => {
+        setPromptText(res.content || res.generated_prompt || res.prompt || '');
+      })
+      .catch(() => {
+        setPromptText(
+          `# Recreation Blueprint — ${analysis.name}\n\nNo saved prompt text was returned for this session.`,
+        );
+      })
       .finally(() => setLoadingPrompt(false));
-  }, [analysis?.id]);
+  }, [analysis]);
 
-  const copyPrompt = () => {
-    if (!prompt) return;
-    navigator.clipboard.writeText(prompt).then(() => {
+  const handleCopy = async () => {
+    if (!promptText) return;
+    try {
+      await navigator.clipboard.writeText(promptText);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+      setTimeout(() => setCopied(false), 1800);
+    } catch {}
   };
 
-  const handleExport = async (format: 'pdf' | 'markdown') => {
-    if (!analysis?.sessionId) return;
+  const handleExport = async (format: 'pdf' | 'markdown' | 'agents_md') => {
+    if (!analysis) return;
+    const sid = String(analysis.sessionId ?? analysis.id);
     setExporting(format);
+    setExportStatus(null);
     try {
-      const API_BASE = (import.meta as any).env?.PUBLIC_API_URL || 'http://localhost:8000';
-      const res = await fetch(`${API_BASE}/api/export`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: analysis.sessionId, format }),
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `git-reverse-${analysis.name}.${format === 'pdf' ? 'pdf' : 'md'}`;
-        a.click();
-        URL.revokeObjectURL(url);
-      }
+      const res = await ApiService.exportPrompt(sid, format);
+      setExportStatus(
+        res.path
+          ? `Saved ${res.filename} to ${res.path}`
+          : `Exported ${res.filename}`,
+      );
+    } catch (err: any) {
+      const msg = typeof err === 'string' ? err : err?.message || 'unknown error';
+      setExportStatus(`Export failed: ${msg}`);
     } finally {
       setExporting(null);
     }
@@ -72,190 +94,225 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
 
   if (!analysis) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', alignItems: 'center', justifyContent: 'center', padding: 40, textAlign: 'center' }}>
-        <div style={{ width: 44, height: 44, background: 'var(--color-elevated)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
-          <GitBranch size={20} style={{ color: 'var(--color-cyan)' }} />
-        </div>
-        <h3 className="pane-title" style={{ fontSize: 14, marginBottom: 4 }}>No Repository Insights Loaded</h3>
-        <p style={{ fontSize: 12, color: 'var(--color-mute)' }}>Reverse a repository from the Analyze tab or choose a session from History.</p>
-      </div>
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <GitBranchIcon size={18} />
+          </EmptyMedia>
+          <EmptyTitle>No repository loaded</EmptyTitle>
+          <EmptyDescription>
+            Run an analysis or select a session from History to inspect its blueprint.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     );
   }
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+  const redactions: RedactionItem[] = (analysis as any).redactions ?? [];
+  const dependencies: DependencyItem[] = (analysis as any).dependencies ?? [];
+  const estimatedTokens: number = (analysis as any).estimatedTokens ?? 0;
+  const secretWarnings: number = (analysis as any).secretWarnings ?? redactions.length;
 
-      {/* Header bar */}
-      <div className="pane-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="pane-title">{analysis.owner} / {analysis.name}</span>
-          <span className="badge badge-cyan">{analysis.primaryLanguage}</span>
-          <a
-            href={analysis.url}
-            target="_blank"
-            rel="noreferrer"
-            style={{ fontSize: 11, color: 'var(--color-cyan)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
-          >
-            GitHub <ExternalLink size={10} />
-          </a>
+  return (
+    <div className="flex flex-1 flex-col overflow-hidden bg-background">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3">
+        <div className="min-w-0">
+          <h2 className="truncate font-mono text-[14px] font-semibold tracking-tight text-foreground">
+            {formatRepoSlug(analysis.owner, analysis.name)}
+          </h2>
+          <p className="truncate font-mono text-[11px] text-muted-foreground">
+            {analysis.url}
+          </p>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button onClick={() => onOpenChatWithPrompt(prompt)} className="btn btn-ghost" style={{ gap: 4 }}>
-            <MessageSquare size={12} style={{ color: 'var(--color-cyan)' }} />
-            <span>Copilot</span>
-          </button>
-          <button onClick={() => handleExport('markdown')} className="btn btn-ghost" style={{ gap: 4 }} disabled={exporting === 'markdown'}>
-            <Download size={12} />
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => handleExport('agents_md')}
+            disabled={exporting !== null}
+            title="Export ready-to-use AGENTS.md for AI coding agents"
+          >
+            <CodeIcon size={12} />
+            <span>{exporting === 'agents_md' ? 'Exporting…' : 'AGENTS.md'}</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => handleExport('markdown')}
+            disabled={exporting !== null}
+          >
+            <FileIcon size={12} />
             <span>{exporting === 'markdown' ? 'Exporting…' : 'Markdown'}</span>
-          </button>
-          <button onClick={() => handleExport('pdf')} className="btn btn-primary" style={{ gap: 4 }} disabled={exporting === 'pdf'}>
-            <Download size={12} />
-            <span>{exporting === 'pdf' ? 'Exporting…' : 'Export PDF'}</span>
-          </button>
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => handleExport('pdf')}
+            disabled={exporting !== null}
+          >
+            <DownloadIcon size={12} />
+            <span>{exporting === 'pdf' ? 'Exporting…' : 'PDF'}</span>
+          </Button>
+          <Button size="xs" onClick={() => onOpenChatWithPrompt(promptText)}>
+            <CommentDiscussionIcon size={12} />
+            <span>Open in Copilot</span>
+          </Button>
         </div>
       </div>
 
-      {/* Scroll Body */}
-      <div className="pane-scroll" style={{ padding: 16 }}>
-
-        {/* 4-Cell Metadata Bento Grid */}
-        <div className="meta-grid meta-grid-4" style={{ marginBottom: 16 }}>
-          <div className="meta-cell">
-            <div className="meta-cell-label">Primary Stack</div>
-            <div className="meta-cell-value" style={{ color: 'var(--color-cyan)' }}>{analysis.primaryLanguage}</div>
-          </div>
-          <div className="meta-cell">
-            <div className="meta-cell-label">Files Analyzed</div>
-            <div className="meta-cell-value">{analysis.fileCount.toLocaleString()}</div>
-          </div>
-          <div className="meta-cell">
-            <div className="meta-cell-label">Dependencies</div>
-            <div className="meta-cell-value">{analysis.dependenciesCount}</div>
-          </div>
-          <div className="meta-cell">
-            <div className="meta-cell-label">SPDX License</div>
-            <div className="meta-cell-value" style={{ color: 'var(--color-emerald)' }}>{analysis.license.spdxId}</div>
-          </div>
+      {/* Inline Metadata Strip */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-b border-border bg-muted/25 px-6 py-2 font-mono text-[11.5px] tabular-nums">
+        <div className="flex items-center gap-2">
+          <span className="text-muted-foreground">Language</span>
+          <span className="font-medium text-foreground">{analysis.primaryLanguage || 'Unknown'}</span>
         </div>
-
-        {/* 3-Column Desktop Layout: File Tree & AST Inspector + System Prompt Panel + Sidebar Context */}
-        <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr 280px', gap: 16, alignItems: 'start' }}>
-
-          {/* Column 1: Folder Tree Navigation & AST Inspector */}
-          <div className="card" style={{ height: 536, overflow: 'hidden' }}>
-            <RepoFileTree />
+        <div className="flex items-center gap-2">
+          <span className="text-muted-foreground">Files</span>
+          <span className="font-medium text-foreground">{analysis.fileCount ?? 0}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-muted-foreground">License</span>
+          <span className="font-medium text-foreground">{analysis.license?.spdxId || 'unknown'}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-muted-foreground">Branch</span>
+          <span className="font-medium text-foreground">{analysis.branch || 'main'}</span>
+        </div>
+        {estimatedTokens > 0 && (
+          <div className="flex items-center gap-2">
+            <span className="text-muted-foreground">Context</span>
+            <span className="font-medium text-foreground">~{estimatedTokens.toLocaleString()} tok</span>
           </div>
+        )}
+        <div className="flex items-center gap-2">
+          <span className="text-muted-foreground">Redacted</span>
+          <span className={secretWarnings > 0 ? 'font-medium text-amber-500' : 'font-medium text-emerald-500'}>
+            {secretWarnings}
+          </span>
+        </div>
+      </div>
 
-          {/* System Prompt Code Viewer */}
-          <div className="card" style={{ overflow: 'hidden' }}>
-            <div className="panel-section" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div className="eyebrow">AI System Recreation Prompt</div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-ink)' }}>Generated Target Architecture Prompt</div>
-              </div>
-              <button onClick={copyPrompt} className="btn btn-ghost" style={{ gap: 4 }}>
-                {copied ? <><CheckCheck size={12} style={{ color: 'var(--color-emerald)' }} /><span>Copied</span></> : <><Copy size={12} /><span>Copy</span></>}
-              </button>
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto px-6 py-5 gris-rise">
+        <div className="mx-auto flex max-w-[960px] flex-col gap-4">
+          {exportStatus && (
+            <Alert variant="success">
+              <AlertDescription className="truncate font-mono text-[11.5px]">{exportStatus}</AlertDescription>
+            </Alert>
+          )}
+
+          <Tabs defaultValue="blueprint" className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <TabsList variant="underline">
+                <TabsTab value="blueprint">Blueprint</TabsTab>
+                <TabsTab value="redactions">
+                  Redaction Manifest ({redactions.length})
+                </TabsTab>
+                <TabsTab value="dependencies">
+                  Dependencies ({dependencies.length})
+                </TabsTab>
+                <TabsTab value="languages">Languages</TabsTab>
+              </TabsList>
+
+              <Button variant="outline" size="xs" onClick={handleCopy} disabled={!promptText}>
+                {copied ? <CheckIcon size={12} className="text-emerald-500" /> : <CopyIcon size={12} />}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
+              </Button>
             </div>
 
-            <div
-              style={{
-                height: 480,
-                overflowY: 'auto',
-                padding: 14,
-                fontFamily: 'var(--font-mono)',
-                fontSize: 11,
-                lineHeight: '18px',
-                color: 'var(--color-ink)',
-                whiteSpace: 'pre-wrap',
-                background: '#050507',
-              }}
-            >
-              {loadingPrompt ? (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 40 }}>
-                  <ThinkingOrbs label="Synthesizing system recreation prompt…" size="md" />
-                </div>
-              ) : prompt ? prompt : (
-                <span style={{ color: 'var(--color-mute)' }}>No system prompt generated yet.</span>
-              )}
-            </div>
-          </div>
-
-          {/* Side Context Widgets */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-
-            {/* Language Breakdown */}
-            <div className="card">
-              <div className="panel-section">
-                <div className="eyebrow" style={{ marginBottom: 8 }}>Language Composition</div>
-                {analysis.languages.map((lang) => (
-                  <div key={lang.name} style={{ marginBottom: 8 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
-                      <span style={{ fontSize: 11, color: 'var(--color-ink)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: LANG_COLORS[lang.name] || 'var(--color-mute)' }} />
-                        {lang.name}
-                      </span>
-                      <span style={{ fontSize: 11, color: 'var(--color-mute)', fontFamily: 'var(--font-mono)' }}>
-                        {lang.percentage.toFixed(1)}%
-                      </span>
-                    </div>
-                    <div style={{ height: 3, background: 'var(--color-hairline)', borderRadius: 99, overflow: 'hidden' }}>
-                      <div style={{ height: '100%', width: `${lang.percentage}%`, background: LANG_COLORS[lang.name] || 'var(--color-cyan)', borderRadius: 99 }} />
-                    </div>
+            <TabsPanel value="blueprint">
+              <div className="overflow-hidden rounded-lg border border-border bg-card">
+                {loadingPrompt ? (
+                  <div className="flex items-center justify-center py-16">
+                    <AgentThinking label="Loading blueprint from SQLite…" state="working" compact />
                   </div>
-                ))}
+                ) : (
+                  <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-5 font-mono text-[12px] leading-[1.65] text-foreground">
+                    {promptText || 'No blueprint content available.'}
+                  </pre>
+                )}
               </div>
-            </div>
+            </TabsPanel>
 
-            {/* License & Attribution Policy */}
-            <div className="card">
-              <div className="panel-section">
-                <div className="eyebrow" style={{ marginBottom: 8 }}>License Compliance</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                  <ShieldCheck size={15} style={{ color: 'var(--color-emerald)' }} />
-                  <div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink)' }}>{analysis.license.spdxId}</div>
-                    <div style={{ fontSize: 11, color: 'var(--color-mute)' }}>{analysis.license.name}</div>
+            <TabsPanel value="redactions">
+              <div className="rounded-lg border border-border bg-card p-5">
+                {redactions.length === 0 ? (
+                  <div className="flex items-center gap-2.5 text-[12.5px] text-muted-foreground">
+                    <ShieldCheckIcon size={16} className="text-emerald-500 shrink-0" />
+                    <span>
+                      Verified clean — 0 secret patterns matched across 15 local redaction rules.
+                    </span>
                   </div>
-                </div>
-                {analysis.license.requiresAttribution && (
-                  <div style={{ fontSize: 10, color: 'var(--color-amber)', display: 'flex', alignItems: 'flex-start', gap: 4, marginTop: 4 }}>
-                    <AlertTriangle size={11} style={{ flexShrink: 0, marginTop: 1 }} />
-                    <span>License attribution header automatically appended to exports.</span>
+                ) : (
+                  <div className="divide-y divide-border font-mono text-[12px]">
+                    {redactions.map((item, idx) => (
+                      <div key={idx} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div className="min-w-0">
+                          <span className="font-medium text-foreground">
+                            {item.file}:{item.line}
+                          </span>
+                          <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] text-amber-500">
+                            {item.rule}
+                          </span>
+                        </div>
+                        <span className="truncate text-[11px] text-muted-foreground">
+                          {item.preview}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
-            </div>
+            </TabsPanel>
 
-            {/* Actions */}
-            <div className="card">
-              <div className="panel-section">
-                <div className="eyebrow" style={{ marginBottom: 6 }}>Actions</div>
-                {[
-                  { label: 'Chat with Copilot', action: () => onOpenChatWithPrompt(prompt) },
-                  { label: 'Export Markdown (.md)', action: () => handleExport('markdown') },
-                  { label: 'Export PDF (.pdf)', action: () => handleExport('pdf') },
-                ].map(({ label, action }) => (
-                  <button
-                    key={label}
-                    onClick={action}
-                    style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      width: '100%', padding: '6px 0', background: 'none', border: 'none',
-                      borderBottom: '1px solid var(--color-hairline)', cursor: 'pointer',
-                      fontSize: 11, color: 'var(--color-body)', textAlign: 'left',
-                    }}
-                  >
-                    <span>{label}</span>
-                    <ChevronRight size={11} style={{ color: 'var(--color-mute)' }} />
-                  </button>
-                ))}
+            <TabsPanel value="dependencies">
+              <div className="rounded-lg border border-border bg-card p-5">
+                {dependencies.length === 0 ? (
+                  <div className="flex items-center gap-2.5 text-[12.5px] text-muted-foreground">
+                    <PackageIcon size={15} className="shrink-0" />
+                    <span>No standard dependency manifests (package.json, Cargo.toml, requirements.txt, go.mod) recorded for this session.</span>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border font-mono text-[12px]">
+                    {dependencies.map((dep, idx) => (
+                      <div key={`${dep.name}-${idx}`} className="flex items-center justify-between gap-3 py-2">
+                        <span className="truncate font-medium text-foreground">{dep.name}</span>
+                        <div className="flex items-center gap-3 shrink-0 text-[11px] text-muted-foreground">
+                          <span>{dep.version}</span>
+                          <span className="opacity-60">{dep.source}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
+            </TabsPanel>
 
-          </div>
+            <TabsPanel value="languages">
+              <div className="rounded-lg border border-border bg-card p-5">
+                {analysis.languages.length === 0 ? (
+                  <p className="text-[12.5px] text-muted-foreground">No language breakdown recorded.</p>
+                ) : (
+                  <div className="flex flex-col gap-4">
+                    {analysis.languages.map((lang) => (
+                      <div key={lang.name} className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between text-[12.5px] tabular-nums">
+                          <span className="font-medium text-foreground">{lang.name}</span>
+                          <span className="font-mono text-[11.5px] text-muted-foreground">
+                            {lang.percentage.toFixed(1)}%
+                          </span>
+                        </div>
+                        <Progress value={Math.max(2, Math.min(100, lang.percentage))} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </TabsPanel>
+          </Tabs>
         </div>
-
       </div>
     </div>
   );

@@ -1,73 +1,50 @@
-# Git Reverse Intelligence System (GRIS)
+# GRIS — Local-First Repository Intelligence Workbench
 
-[![PyPI version](https://img.shields.io/pypi/v/gitreverse.svg?color=blue)](https://pypi.org/project/gitreverse/)
-[![Python Version](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![CI Pipeline](https://github.com/Chethankumar443/Git-Reverse-Intelligence-System--GRIS-/actions/workflows/ci.yml/badge.svg)](https://github.com/Chethankumar443/Git-Reverse-Intelligence-System--GRIS-/actions)
+> **GRIS** is a native Windows desktop workbench (**Rust + Tauri v2 + React 19 + coss UI**) for reverse-engineering GitHub repositories and local folders—combining offline `.gitignore`-aware scanning, verifiable 15-rule local secret redaction, token-budget slicing, `AGENTS.md` / PDF / Markdown export, and a streaming BYOK Codebase Copilot.
 
-> **Git Reverse (GRIS)** is a production-grade repository intelligence platform that performs deep AST/manifest parsing, entrypoint ranking, line metric extraction, FTS5-enabled hybrid RAG chat, secret scanning, and architecture prompt generation for public and private GitHub repositories.
+## Why GRIS?
 
----
+- **100% Free Offline Audit Mode**: Ingest any local folder (drag-and-drop or `Ctrl+O`) or public GitHub repo with zero API keys and zero cloud uploads.
+- **Verifiable Zero-Trust Redaction Manifest**: Runs 15 credential-detection rules in Rust before any context leaves your machine, surfacing exact `file:line` matches and masked previews in **Insights**.
+- **Token-Budget Slicer (`8k` / `32k` / `128k`)**: Caps extracted repository digests so free-tier OpenRouter, Groq, and Gemini models never fail with `413` or context-overflow errors.
+- **One-Click `AGENTS.md`, Markdown & PDF Export**: Export ready-to-use agent specifications (`AGENTS.md`), structured Markdown blueprints, or offline multi-page PDF 1.4 reports directly to your Downloads folder.
+- **Streaming Codebase Copilot**: Select any indexed repository from SQLite **History** right inside the bottom composer, stream responses live via SSE with an instant **Stop** control, and store all API keys securely in Windows Credential Manager (`keyring`).
+- **Native Desktop Polish**: Persistent window geometry across restarts, background scan execution across tab switches with live sidebar progress, `@cloudlet/toaster` notifications, first-launch-only `@cloudlet/onboarding` tour, and local rotating diagnostics logs.
 
-## ⚡ Quick Install
+## Architecture
 
-### Via `pip` / `pipx`
-```bash
-pip install gitreverse
+| Layer | Technology | Responsibility |
+|---|---|---|
+| **Desktop Shell & Core Engine** | **Rust + Tauri v2** | Local `.gitignore`-aware directory walker (`ignore`), ZIP ingestion, 15-pattern line-accurate secret scrubber, offline dependency parser (`package.json`, `Cargo.toml`, `requirements.txt`, `go.mod`), SSE LLM streaming with cancellation, PDF 1.4 & `AGENTS.md` exporter. |
+| **Local Storage & Secrets** | **SQLite (WAL + FTS5) + OS Keyring** | Offline session/blueprint history (`rusqlite` bundled), instant full-text search, Windows Credential Manager for API keys & GitHub PATs. |
+| **Frontend Workbench** | **Vite + React 19 + TypeScript + Tailwind v4** | Minimalist 4+1 workbench (**Analyze**, **Insights**, **Copilot**, **History**, **Settings**) built on official **coss UI (`@base-ui/react`)**, **Primer Octicons**, **`thinking-orbs`**, and **Cloudlet** (`@cloudlet/toaster`, `@cloudlet/onboarding`). |
+
+## Build & Run Locally (Windows)
+
+### Prerequisites
+- Node.js 20+
+- Rust toolchain (`cargo` + MSVC Build Tools)
+
+### Development & Production Build
+```powershell
+# Install frontend dependencies
+npm --prefix frontend install
+
+# Build standalone Windows .exe
+.\frontend\node_modules\.bin\tauri.cmd build --no-bundle
+
+# Launch the native desktop app
+Start-Process ".\src-tauri\target\release\git-reverse-desktop.exe"
 ```
 
-### Windows Desktop Installer (.exe)
-Download the standalone **Windows Installer** (`GitReverse-Setup-1.1.0.exe`) directly from the [Releases](https://github.com/Chethankumar443/Git-Reverse-Intelligence-System--GRIS-/releases) page. The installer automatically registers **Git Reverse** in your Start Menu and creates a Desktop Shortcut.
-
----
-
-## 🚀 Getting Started
-
-1. **Launch the Desktop Application**:
-   ```bash
-   gitreverse
-   ```
-2. **First-Run Wizard**: Set up your free or preferred LLM Provider (OpenRouter, Groq, OpenAI, DeepSeek, or Ollama Local). Your API keys are stored safely in Windows Credential Manager.
-3. **Analyze Repositories**: Enter any public GitHub repository URL to generate deep architecture specs and prompt blueprints.
-
----
-
-## 🔑 Features Overview
-
-| Feature | Description |
-|---|---|
-| **AST Ingestion Engine** | Parses imports, classes, functions, and entry points with structural ranking. |
-| **Hybrid FTS5 RAG** | Lightning-fast full-text search across codebase files and commit histories. |
-| **BYOK Model Selector** | Connect to OpenRouter, Groq, OpenAI, DeepSeek, or Ollama Local with dynamic model list fetching. |
-| **Spending Protection** | Set daily and monthly spend limits with automatic warning or execution blocking. |
-| **Knowledge Base** | Re-open past analyzed sessions, export JSON backups, and inspect complete audit trails. |
-| **OS Credential Manager** | API keys and GitHub PATs remain encrypted in local OS keyring. |
-
----
-
-## ⌨️ Command Line Interface (CLI)
-
-```bash
-# Display version
-gitreverse --version
-
-# Display CLI help options
-gitreverse --help
-
-# Reset setup wizard state
-gitreverse --reset-setup
+### Build Windows MSI Installer
+```powershell
+.\frontend\node_modules\.bin\tauri.cmd build --bundles msi
 ```
 
----
+## Security & Local Data
+- **Configuration & Logs**: `%LOCALAPPDATA%\GitReverse\git_reverse_config.json` and `%LOCALAPPDATA%\GitReverse\logs\gris.log` (auto-rotated at 1 MB).
+- **Credentials**: Stored strictly in Windows Credential Manager via `keyring`—never written in plaintext to JSON or SQLite.
 
-## ⚙️ Configuration & Security
-
-Configuration settings are stored locally in `%LOCALAPPDATA%\GitReverse\config.json` (`~/.gitreverse/config.json`).
-All sensitive API keys and personal access tokens are stored securely in your OS credential store using `keyring`.
-
----
-
-## 🛡️ License
-
-This project is licensed under the [MIT License](LICENSE).
-Created by ***Chethan Kumar Jagadish Ulavi / Paradise Creations Labs***.
+## License
+MIT License — Created by **Chethan Kumar Jagadish Ulavi**.
