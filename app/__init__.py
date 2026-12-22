@@ -1,1 +1,0 @@
-# Git Reverse Desktop Application

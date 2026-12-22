@@ -1,8 +1,8 @@
-# GRIS — Local-First Repository Intelligence Workbench
+# CodeAtlas (formerly GRIS) — Local-First Repository Intelligence Workbench
 
-> **GRIS** is a native Windows desktop workbench (**Rust + Tauri v2 + React 19 + coss UI**) for reverse-engineering GitHub repositories and local folders—combining offline `.gitignore`-aware scanning, verifiable 15-rule local secret redaction, token-budget slicing, `AGENTS.md` / PDF / Markdown export, and a streaming BYOK Codebase Copilot.
+> **CodeAtlas** is a native Windows desktop workbench (**Rust + Tauri v2 + React 19 + coss UI**) for reverse-engineering GitHub repositories and local folders—combining offline `.gitignore`-aware scanning, verifiable 15-rule local secret redaction, token-budget slicing, `AGENTS.md` / PDF / Markdown export, and a streaming BYOK Codebase Copilot.
 
-## Why GRIS?
+## Why CodeAtlas?
 
 - **100% Free Offline Audit Mode**: Ingest any local folder (drag-and-drop or `Ctrl+O`) or public GitHub repo with zero API keys and zero cloud uploads.
 - **Verifiable Zero-Trust Redaction Manifest**: Runs 15 credential-detection rules in Rust before any context leaves your machine, surfacing exact `file:line` matches and masked previews in **Insights**.
