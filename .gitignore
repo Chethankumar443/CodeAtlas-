@@ -30,3 +30,8 @@ workspace/api/*.sqlite
 
 # Rust / Cargo
 target/
+src-tauri/target/
+
+# Windows / Tooling Artifacts
+Microsoft/
+frontend/Microsoft/

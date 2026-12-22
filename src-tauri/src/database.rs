@@ -1,0 +1,205 @@
+use crate::config::config_dir;
+use chrono::Local;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub id: i64,
+    pub repo_url: String,
+    pub repo_name: String,
+    pub language: String,
+    pub file_count: i64,
+    pub generated_prompt: String,
+    pub model_used: String,
+    pub source_license: String,
+    pub created_at: String,
+    pub status: String,
+    pub secret_warnings: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthStats {
+    pub status: String,
+    pub session_count: i64,
+    pub complete_count: i64,
+    pub db_path: String,
+    pub db_size_kb: f64,
+    pub disk_free_gb: f64,
+}
+
+pub fn db_path() -> PathBuf {
+    config_dir().join("git_reverse.db")
+}
+
+pub fn open_db() -> Result<Connection, String> {
+    let path = db_path();
+    let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA busy_timeout=5000;
+         CREATE TABLE IF NOT EXISTS session_records (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             repo_url TEXT NOT NULL,
+             repo_name TEXT NOT NULL,
+             language TEXT DEFAULT 'Unknown',
+             file_count INTEGER DEFAULT 0,
+             generated_prompt TEXT DEFAULT '',
+             model_used TEXT DEFAULT 'gpt-4o',
+             source_license TEXT DEFAULT 'none',
+             created_at TEXT NOT NULL,
+             status TEXT DEFAULT 'complete',
+             secret_warnings INTEGER DEFAULT 0
+         );
+         CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+             repo_name, language, generated_prompt, content='session_records', content_rowid='id'
+         );",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+pub fn insert_session(
+    repo_url: &str,
+    repo_name: &str,
+    language: &str,
+    file_count: i64,
+    generated_prompt: &str,
+    model_used: &str,
+    source_license: &str,
+    secret_warnings: i64,
+) -> Result<i64, String> {
+    let conn = open_db()?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    conn.execute(
+        "INSERT INTO session_records
+         (repo_url, repo_name, language, file_count, generated_prompt, model_used, source_license, created_at, status, secret_warnings)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'complete', ?9)",
+        params![
+            repo_url,
+            repo_name,
+            language,
+            file_count,
+            generated_prompt,
+            model_used,
+            source_license,
+            now,
+            secret_warnings
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    let _ = conn.execute(
+        "INSERT INTO sessions_fts(rowid, repo_name, language, generated_prompt) VALUES (?1, ?2, ?3, ?4)",
+        params![id, repo_name, language, generated_prompt],
+    );
+    Ok(id)
+}
+
+pub fn list_sessions(query: Option<&str>) -> Result<Vec<SessionRecord>, String> {
+    let conn = open_db()?;
+    let sql = if query.map(|q| !q.trim().is_empty()).unwrap_or(false) {
+        "SELECT id, repo_url, repo_name, language, file_count, generated_prompt, model_used, source_license, created_at, status, secret_warnings
+         FROM session_records
+         WHERE repo_name LIKE ?1 OR language LIKE ?1 OR generated_prompt LIKE ?1
+         ORDER BY id DESC LIMIT 100"
+    } else {
+        "SELECT id, repo_url, repo_name, language, file_count, generated_prompt, model_used, source_license, created_at, status, secret_warnings
+         FROM session_records
+         ORDER BY id DESC LIMIT 100"
+    };
+
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<SessionRecord> {
+        Ok(SessionRecord {
+            id: row.get(0)?,
+            repo_url: row.get(1)?,
+            repo_name: row.get(2)?,
+            language: row.get(3)?,
+            file_count: row.get(4)?,
+            generated_prompt: row.get(5)?,
+            model_used: row.get(6)?,
+            source_license: row.get(7)?,
+            created_at: row.get(8)?,
+            status: row.get(9)?,
+            secret_warnings: row.get(10)?,
+        })
+    };
+
+    let rows = if let Some(q) = query.filter(|q| !q.trim().is_empty()) {
+        let like = format!("%{}%", q.trim());
+        stmt.query_map(params![like], map_row)
+    } else {
+        stmt.query_map([], map_row)
+    }
+    .map_err(|e| e.to_string())?;
+
+    let mut out = Vec::new();
+    for item in rows.flatten() {
+        out.push(item);
+    }
+    Ok(out)
+}
+
+pub fn get_session(id: i64) -> Result<Option<SessionRecord>, String> {
+    let conn = open_db()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, repo_url, repo_name, language, file_count, generated_prompt, model_used, source_license, created_at, status, secret_warnings
+             FROM session_records WHERE id = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query_map(params![id], |row| {
+            Ok(SessionRecord {
+                id: row.get(0)?,
+                repo_url: row.get(1)?,
+                repo_name: row.get(2)?,
+                language: row.get(3)?,
+                file_count: row.get(4)?,
+                generated_prompt: row.get(5)?,
+                model_used: row.get(6)?,
+                source_license: row.get(7)?,
+                created_at: row.get(8)?,
+                status: row.get(9)?,
+                secret_warnings: row.get(10)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.next().and_then(|r| r.ok()))
+}
+
+pub fn delete_session(id: i64) -> Result<(), String> {
+    let conn = open_db()?;
+    conn.execute("DELETE FROM session_records WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn health_stats() -> Result<HealthStats, String> {
+    let conn = open_db()?;
+    let path = db_path();
+    let session_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM session_records", [], |r| r.get(0))
+        .unwrap_or(0);
+    let complete_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM session_records WHERE status = 'complete'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let db_size_kb = std::fs::metadata(&path)
+        .map(|m| (m.len() as f64 / 1024.0 * 10.0).round() / 10.0)
+        .unwrap_or(0.0);
+
+    Ok(HealthStats {
+        status: "ok".into(),
+        session_count,
+        complete_count,
+        db_path: path.to_string_lossy().to_string(),
+        db_size_kb,
+        disk_free_gb: 0.0,
+    })
+}

@@ -22,36 +22,45 @@ def create_desktop_shortcut(name: str = "Git Reverse") -> bool:
             logger.warning(f"Desktop directory not found at {desktop_dir}")
             return False
 
-        # Target script main.py
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        app_dir = os.path.dirname(current_dir)
-        workspace_dir = os.path.dirname(app_dir)
-        main_py = os.path.join(workspace_dir, "main.py")
-
-        if not os.path.exists(main_py):
-            logger.warning(f"main.py not found at {main_py}")
-            return False
-
         shortcut_path = os.path.join(desktop_dir, f"{name}.lnk")
 
-        # Icon path
-        logo_dir = os.path.join(workspace_dir, ".agents", "skills", "favicon (1)")
-        icon_path = os.path.join(logo_dir, "favicon.ico")
+        if getattr(sys, "frozen", False):
+            target_exe = os.path.abspath(sys.executable)
+            work_dir = os.path.dirname(target_exe)
+            ps_commands = [
+                "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('" + shortcut_path.replace("'", "''") + "')",
+                "$s.TargetPath = '" + target_exe.replace("'", "''") + "'",
+                "$s.WorkingDirectory = '" + work_dir.replace("'", "''") + "'",
+                "$s.IconLocation = '" + target_exe.replace("'", "''") + ",0'",
+            ]
+        else:
+            # Target script main.py
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            app_dir = os.path.dirname(current_dir)
+            workspace_dir = os.path.dirname(app_dir)
+            main_py = os.path.join(workspace_dir, "main.py")
 
-        # Target executable (prefer pythonw.exe if available to avoid console flash)
-        python_exe = sys.executable
-        pythonw_exe = os.path.join(os.path.dirname(python_exe), "pythonw.exe")
-        target_exe = pythonw_exe if os.path.exists(pythonw_exe) else python_exe
+            if not os.path.exists(main_py):
+                logger.warning(f"main.py not found at {main_py}")
+                return False
 
-        # PowerShell commands to build shortcut via WScript.Shell
-        ps_commands = [
-            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('" + shortcut_path.replace("'", "''") + "')",
-            "$s.TargetPath = '" + target_exe.replace("'", "''") + "'",
-            "$s.Arguments = '\"" + main_py.replace("'", "''") + "\"'",
-            "$s.WorkingDirectory = '" + workspace_dir.replace("'", "''") + "'",
-        ]
-        if os.path.exists(icon_path):
-            ps_commands.append("$s.IconLocation = '" + icon_path.replace("'", "''") + "'")
+            icon_path = os.path.join(workspace_dir, "frontend", "public", "favicon.ico")
+            if not os.path.exists(icon_path):
+                icon_path = os.path.join(workspace_dir, ".agents", "skills", "favicon (1)", "favicon.ico")
+
+            python_exe = sys.executable
+            pythonw_exe = os.path.join(os.path.dirname(python_exe), "pythonw.exe")
+            target_exe = pythonw_exe if os.path.exists(pythonw_exe) else python_exe
+
+            ps_commands = [
+                "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('" + shortcut_path.replace("'", "''") + "')",
+                "$s.TargetPath = '" + target_exe.replace("'", "''") + "'",
+                "$s.Arguments = '\"" + main_py.replace("'", "''") + "\"'",
+                "$s.WorkingDirectory = '" + workspace_dir.replace("'", "''") + "'",
+            ]
+            if os.path.exists(icon_path):
+                ps_commands.append("$s.IconLocation = '" + icon_path.replace("'", "''") + "'")
+
         ps_commands.append("$s.Save()")
 
         ps_script = "; ".join(ps_commands)

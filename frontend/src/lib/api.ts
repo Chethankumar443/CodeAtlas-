@@ -5,252 +5,556 @@ import type {
   ChatMessage,
 } from '../types';
 
-const API_BASE = (import.meta as any).env?.PUBLIC_API_URL || 'http://localhost:8000';
+/**
+ * Detect whether the app is running inside the native Tauri v2 + Rust desktop shell.
+ */
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/**
+ * Safe wrapper around Tauri v2's IPC invoke bridge.
+ * Uses window.__TAURI_INTERNALS__.invoke directly to avoid hard bundler coupling
+ * when running the Untitled UI React frontend standalone in a browser.
+ */
+export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) {
+    throw new Error(`Tauri runtime unavailable for command: ${cmd}`);
+  }
+  const internals = (window as any).__TAURI_INTERNALS__;
+  return await internals.invoke(cmd, args ?? {});
+}
+
+/**
+ * Resolves the active HTTP backend URL when running outside Tauri (e.g. Vite dev or legacy sidecar).
+ */
+export function getApiBase(): string {
+  const envUrl = (import.meta as any).env?.PUBLIC_API_URL;
+  if (envUrl) return String(envUrl).replace(/\/$/, '');
+
+  if (typeof window !== 'undefined') {
+    const desktopApi = (window as any).grisDesktop?.apiBase;
+    if (desktopApi) return String(desktopApi).replace(/\/$/, '');
+
+    const { protocol, hostname, port, origin } = window.location;
+    if (protocol.startsWith('http') && port !== '3000' && port !== '5173') {
+      return origin;
+    }
+    if (hostname) {
+      return `http://${hostname}:8000`;
+    }
+  }
+  return 'http://127.0.0.1:8000';
+}
+
+export function getWsBase(): string {
+  return getApiBase().replace(/^http/, 'ws');
+}
+
+export interface DesktopConfig {
+  provider_preset: string;
+  base_url: string;
+  model_id: string;
+  theme: string;
+  first_run_complete: boolean;
+  has_api_key?: boolean;
+  has_github_token?: boolean;
+}
+
+export interface SaveConfigInput {
+  provider_preset?: string;
+  base_url?: string;
+  model_id?: string;
+  api_key?: string;
+  github_token?: string;
+  theme?: string;
+  first_run_complete?: boolean;
+}
+
+export interface RustHealthStats {
+  ok: boolean;
+  total_sessions: number;
+  db_path: string;
+}
+
+interface RustSessionRecord {
+  id: number;
+  repo_url: string;
+  repo_name: string;
+  language: string;
+  file_count: number;
+  generated_prompt: string;
+  model_used: string;
+  source_license: string;
+  created_at: string;
+  status: string;
+  secret_warnings: number;
+}
+
+export interface RedactionItem {
+  file: string;
+  line: number;
+  rule: string;
+  preview: string;
+}
+
+export interface DependencyItem {
+  name: string;
+  version: string;
+  source: string;
+}
+
+export interface DiagnosticsInfo {
+  app_version: string;
+  os: string;
+  arch: string;
+  provider: string;
+  model: string;
+  db_path: string;
+  total_sessions: number;
+  log_path: string;
+  recent_logs: string;
+}
+
+interface RustAnalysisPayload {
+  session_id: number;
+  repo_name: string;
+  branch: string;
+  file_count: number;
+  primary_language: string;
+  languages: Array<{ name: string; files?: number; percentage: number }>;
+  source_license: string;
+  secret_warnings: number;
+  redactions?: RedactionItem[];
+  dependencies?: DependencyItem[];
+  estimated_tokens?: number;
+  mode_used?: string;
+  prompt: string;
+}
+
+export interface ProviderModelInfo {
+  id: string;
+  name: string;
+  is_free: boolean;
+  context_length?: number;
+  pricing_prompt?: string;
+  pricing_completion?: string;
+}
+
+export interface DetectedProvider {
+  provider: string;
+  baseUrl: string;
+  label: string;
+}
+
+/**
+ * Auto-detect LLM provider & endpoint from API key prefix.
+ */
+export function detectProviderFromKey(rawKey: string): DetectedProvider | null {
+  const key = rawKey.trim();
+  if (!key) return null;
+  if (key.startsWith('sk-or-v1-') || key.startsWith('sk-or-')) {
+    return { provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', label: 'OpenRouter' };
+  }
+  if (key.startsWith('gsk_')) {
+    return { provider: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', label: 'Groq' };
+  }
+  if (key.startsWith('AIza')) {
+    return {
+      provider: 'Gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      label: 'Google Gemini',
+    };
+  }
+  if (key.startsWith('xai-')) {
+    return { provider: 'xAI', baseUrl: 'https://api.x.ai/v1', label: 'xAI' };
+  }
+  if (key.startsWith('hf_')) {
+    return { provider: 'HuggingFace', baseUrl: 'https://router.huggingface.co/v1', label: 'HuggingFace' };
+  }
+  if (key.startsWith('fw_')) {
+    return { provider: 'Fireworks', baseUrl: 'https://api.fireworks.ai/inference/v1', label: 'Fireworks AI' };
+  }
+  if (key.startsWith('tgp_v1_')) {
+    return { provider: 'Together', baseUrl: 'https://api.together.xyz/v1', label: 'Together AI' };
+  }
+  if (key.startsWith('sk-ant-')) {
+    return { provider: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', label: 'Anthropic' };
+  }
+  if (key.startsWith('sk-proj-') || key.startsWith('sk-')) {
+    return { provider: 'OpenAI', baseUrl: 'https://api.openai.com/v1', label: 'OpenAI' };
+  }
+  return null;
+}
 
 export class ApiService {
   /**
-   * Validate GitHub repository URL format
+   * Validate GitHub repository URL or local folder path
    */
-  static validateRepoUrl(url: string): { valid: boolean; owner?: string; repo?: string; error?: string } {
-    const regex = /^https?:\/\/(www\.)?github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9._-]+)\/?$/;
-    const match = url.trim().match(regex);
+  static validateRepoUrl(url: string): {
+    valid: boolean;
+    isLocal?: boolean;
+    owner?: string;
+    repo?: string;
+    error?: string;
+  } {
+    const cleaned = url.trim().replace(/^["']|["']$/g, '');
+    if (!cleaned) {
+      return { valid: false, error: 'Enter a GitHub URL or select a local repository folder.' };
+    }
+
+    // Windows path (C:\..., D:/..., \\server\share) or Unix absolute/home path (/..., ~/...)
+    const isWindowsPath = /^[a-zA-Z]:[\\/]/.test(cleaned) || /^\\\\[^\\]+\\[^\\]+/.test(cleaned);
+    const isUnixPath = cleaned.startsWith('/') || cleaned.startsWith('~/');
+    if (isWindowsPath || isUnixPath) {
+      const segments = cleaned.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+      const folderName = segments[segments.length - 1] || 'workspace';
+      return {
+        valid: true,
+        isLocal: true,
+        owner: 'local',
+        repo: folderName,
+      };
+    }
+
+    const regex = /^https?:\/\/(www\.)?github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9._-]+?)(\.git)?\/?$/;
+    const match = cleaned.match(regex);
     if (!match) {
       return {
         valid: false,
-        error: 'Invalid GitHub URL. Expected format: https://github.com/owner/repository',
+        error: 'Enter a valid GitHub URL (https://github.com/owner/repo) or a local folder path.',
       };
     }
     return {
       valid: true,
+      isLocal: false,
       owner: match[2],
       repo: match[3].replace(/\.git$/, ''),
     };
   }
 
   /**
+   * Open native OS folder picker dialog via Rust/Tauri
+   */
+  static async pickLocalFolder(): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return await tauriInvoke<string | null>('cmd_pick_local_folder');
+  }
+
+  /**
+   * Get application config from Rust backend (Tauri) or HTTP fallback
+   */
+  static async getConfig(): Promise<DesktopConfig> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<DesktopConfig>('cmd_get_config');
+    }
+    const res = await fetch(`${getApiBase()}/api/config`);
+    if (!res.ok) throw new Error(`Config fetch failed (${res.status})`);
+    return await res.json();
+  }
+
+  /**
+   * Save application config to Rust backend (Tauri) or HTTP fallback
+   */
+  static async saveConfig(input: SaveConfigInput): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<boolean>('cmd_save_config', { input });
+    }
+    const res = await fetch(`${getApiBase()}/api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw new Error(`Config save failed (${res.status})`);
+    return true;
+  }
+
+  /**
+   * List available models (with free/paid metadata) for the given or configured provider
+   */
+  static async listModels(params?: {
+    base_url?: string;
+    api_key?: string;
+  }): Promise<ProviderModelInfo[]> {
+    if (isTauriRuntime()) {
+      const raw = await tauriInvoke<Array<ProviderModelInfo | string>>('cmd_list_models', {
+        baseUrl: params?.base_url || undefined,
+        apiKey: params?.api_key || undefined,
+      });
+      return (Array.isArray(raw) ? raw : []).map((item) =>
+        typeof item === 'string'
+          ? { id: item, name: item, is_free: item.toLowerCase().includes(':free') }
+          : item,
+      );
+    }
+    const res = await fetch(`${getApiBase()}/api/models`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const arr = Array.isArray(data) ? data : data.models || [];
+    return arr.map((item: any) =>
+      typeof item === 'string'
+        ? { id: item, name: item, is_free: item.toLowerCase().includes(':free') }
+        : item,
+    );
+  }
+
+  /**
+   * Verify LLM provider connectivity
+   */
+  static async testConnection(params?: {
+    api_key?: string;
+    base_url?: string;
+    model_id?: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<{ ok: boolean; message: string }>('cmd_test_connection', {
+        apiKey: params?.api_key ?? null,
+        baseUrl: params?.base_url ?? null,
+        modelId: params?.model_id ?? null,
+      });
+    }
+    const res = await fetch(`${getApiBase()}/api/test-connection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params ?? {}),
+    });
+    if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
+    return await res.json();
+  }
+
+  /**
+   * Check backend & SQLite database health
+   */
+  static async getHealth(): Promise<RustHealthStats> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<RustHealthStats>('cmd_health');
+    }
+    const res = await fetch(`${getApiBase()}/api/health`);
+    if (!res.ok) throw new Error(`Health check failed (${res.status})`);
+    return await res.json();
+  }
+
+  /**
    * Start a new repository reverse intelligence analysis job
    */
-  static async startAnalysis(repoUrl: string, depth: 'quick' | 'deep' | 'recreation' = 'recreation'): Promise<RepositoryAnalysis> {
-    try {
-      const response = await fetch(`${API_BASE}/api/analysis/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: repoUrl, depth }),
+  static async startAnalysis(
+    repoUrl: string,
+    mode: 'offline' | 'blueprint' = 'blueprint',
+    tokenBudget: number = 32000,
+  ): Promise<RepositoryAnalysis> {
+    if (isTauriRuntime()) {
+      const payload = await tauriInvoke<RustAnalysisPayload>('cmd_analyze_repo', {
+        url: repoUrl,
+        mode,
+        tokenBudget,
       });
-      if (response.ok) {
-        return await response.json();
-      }
-    } catch {
-      // Fallback for standalone frontend demonstration or disconnected local server
+      const isLocal = payload.repo_name.startsWith('local/');
+      return {
+        id: String(payload.session_id),
+        sessionId: payload.session_id,
+        repoName: payload.repo_name,
+        name: payload.repo_name.includes('/') ? payload.repo_name.split('/').pop() || payload.repo_name : payload.repo_name,
+        owner: isLocal ? 'local' : (repoUrl.split('/').slice(-2, -1)[0] ?? ''),
+        url: repoUrl,
+        branch: payload.branch || (isLocal ? 'local' : 'main'),
+        description: `Scanned ${payload.file_count} files (${payload.primary_language}, ${payload.source_license}). ${payload.secret_warnings} secrets redacted (~${payload.estimated_tokens ?? 0} tokens).`,
+        stars: 0,
+        forks: 0,
+        primaryLanguage: payload.primary_language,
+        fileCount: payload.file_count,
+        totalFiles: payload.file_count,
+        analyzedAt: new Date().toISOString(),
+        languages: payload.languages.map((l) => ({
+          name: l.name,
+          percentage: l.percentage,
+          color: '#7f56d9',
+        })),
+        techStack: [payload.primary_language],
+        recreationPrompt: payload.prompt,
+        redactions: payload.redactions ?? [],
+        dependencies: payload.dependencies ?? [],
+        estimatedTokens: payload.estimated_tokens ?? 0,
+        modeUsed: payload.mode_used ?? mode,
+        secretWarnings: payload.secret_warnings ?? 0,
+        license: payload.source_license,
+      } as unknown as RepositoryAnalysis;
     }
 
-    const { owner = 'paradise-labs', repo = 'git-reverse-v2' } = this.validateRepoUrl(repoUrl);
-    
-    return {
-      id: `analysis-${Date.now()}`,
-      url: repoUrl,
-      owner,
-      name: repo,
-      branch: 'main',
-      description: 'High-performance AI repository reverse-engineering system & system prompt recreation engine.',
-      starsCount: 1420,
-      forksCount: 184,
-      primaryLanguage: 'TypeScript / Rust',
-      languages: [
-        { name: 'TypeScript', percentage: 48.5, color: '#3178c6' },
-        { name: 'Rust', percentage: 32.1, color: '#dea584' },
-        { name: 'Python', percentage: 14.4, color: '#3572A5' },
-        { name: 'CSS/Astro', percentage: 5.0, color: '#ff5a03' },
-      ],
-      fileCount: 142,
-      totalLinesOfCode: 18940,
-      sizeFormatted: '4.2 MB',
-      license: {
-        spdxId: 'MIT',
-        name: 'MIT Open Source License',
-        isCopyleft: false,
-        requiresAttribution: true,
-      },
-      dependenciesCount: 38,
-      astModulesCount: 64,
-    };
+    const API_BASE = getApiBase();
+    const response = await fetch(`${API_BASE}/api/analysis/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: repoUrl, mode, tokenBudget }),
+    });
+    if (!response.ok) {
+      throw new Error(`Analysis start failed (${response.status})`);
+    }
+    return await response.json();
   }
 
   /**
    * Fetch generated Recreation System Prompt for a repo
    */
   static async getRecreationPrompt(repoId: string): Promise<RecreationPrompt> {
-    try {
-      const res = await fetch(`${API_BASE}/api/analysis/${repoId}/prompt`);
-      if (res.ok) return await res.json();
-    } catch {
-      // Fallback response
+    if (isTauriRuntime()) {
+      const sess = await tauriInvoke<RustSessionRecord | null>('cmd_get_session', {
+        id: Number(repoId),
+      });
+      if (!sess) throw new Error(`Could not load session ${repoId}`);
+      return {
+        id: String(sess.id),
+        repoName: sess.repo_name,
+        content: sess.generated_prompt,
+        createdAt: sess.created_at,
+        model: sess.model_used,
+      } as unknown as RecreationPrompt;
     }
 
-    return {
-      id: `prompt-${repoId}`,
-      repoUrl: 'https://github.com/paradise-labs/git-reverse-v2',
-      repoName: 'git-reverse-v2',
-      generatedAt: new Date().toISOString(),
-      systemPrompt: `# SYSTEM PROMPT — RECREATE GIT REVERSE V2 ENGINE
-You are an expert full-stack systems engineer. Recreate the codebase using the following architectural specifications.
-
-## ARCHITECTURE OVERVIEW
-- Core Engine: Python FastAPI / Rust CLI background worker
-- UI Layer: Astro 5.0 + React 19 + Framer Motion + Tailwind CSS
-- Data Persistence: SQLite local DB with vector embeddings index (hnswlib/sqlite-vss)
-- AI Pipeline: BYOK OpenAI/Anthropic/Ollama provider dispatcher with streaming chunk parser
-- Security: Local OS Keyring storage via Windows Credential Manager
-
-## DIRECTORY STRUCTURE
-├── main.py (FastAPI entrypoint)
-├── app/
-│   ├── services/ (analyzer.py, parser.py, exporter.py)
-│   └── viewmodels/
-├── crates/ (Rust fast scanner CLI)
-└── frontend/
-    ├── src/islands/ (React streaming components)
-    ├── src/components/ (Vercel Geist styled UI)
-    └── src/styles/globals.css
-
-## CORE CONTRACTS & API SPEC
-1. Endpoint POST /api/analysis/start accepts { url: string, depth: string }
-2. Endpoint WS /ws/stream-{id} streams token chunks & AST progress steps
-3. PDF Exporter generates Geist-styled vector PDF with SDG-4 license attribution footer.`,
-      architecturalOverview: 'Multi-threaded hybrid Python/Rust intelligence core with React 19 / Astro 5 streaming interface.',
-      directoryTree: `git-reverse-v2/
-├── app/
-│   ├── services/
-│   │   ├── analyzer.py
-│   │   ├── exporter.py
-│   │   └── parser.py
-│   └── views/
-├── crates/audit/
-└── frontend/
-    ├── src/components/
-    ├── src/lib/api.ts
-    └── src/pages/index.astro`,
-      keyDependencies: [
-        { name: 'fastapi', purpose: 'High-speed async API server', license: 'MIT' },
-        { name: 'tree-sitter', purpose: 'AST Code Parsing & Tokenization', license: 'MIT' },
-        { name: 'framer-motion', purpose: 'Spring physics micro-interactions', license: 'MIT' },
-        { name: 'reportlab', purpose: 'PDF Export Engine', license: 'BSD' },
-      ],
-      modelUsed: 'OpenAI gpt-4o / Local Ollama (BYOK)',
-      tokensStreamed: 4820,
-      generationTimeMs: 1420,
-      attributionBlock: {
-        sourceUrl: 'https://github.com/paradise-labs/git-reverse-v2',
-        licenseSpdx: 'MIT',
-        disclaimer: 'Generated by Git Reverse Intelligence System V2 under SDG-4 Open Science protocol.',
-        generatedDate: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }),
-      },
-    };
+    const API_BASE = getApiBase();
+    const res = await fetch(`${API_BASE}/api/sessions/${repoId}`);
+    if (res.ok) return await res.json();
+    throw new Error(`Could not load session ${repoId}`);
   }
 
   /**
    * Fetch session history list
    */
-  static async getHistory(): Promise<SessionHistoryItem[]> {
-    try {
-      const res = await fetch(`${API_BASE}/api/history`);
-      if (res.ok) return await res.json();
-    } catch {
-      // Fallback
+  static async getHistory(query?: string): Promise<SessionHistoryItem[]> {
+    if (isTauriRuntime()) {
+      const rows = await tauriInvoke<RustSessionRecord[]>('cmd_list_sessions', {
+        query: query ?? null,
+      });
+      return rows.map((r) => ({
+        id: String(r.id),
+        repoName: r.repo_name,
+        repoUrl: r.repo_url,
+        language: r.language,
+        fileCount: r.file_count,
+        createdAt: r.created_at,
+        model: r.model_used,
+        license: r.source_license,
+        secretWarnings: r.secret_warnings,
+      })) as unknown as SessionHistoryItem[];
     }
 
-    return [
-      {
-        id: 'hist-1',
-        repoUrl: 'https://github.com/paradise-labs/git-reverse-v2',
-        repoName: 'git-reverse-v2',
-        owner: 'paradise-labs',
-        timestamp: '10 mins ago',
-        status: 'completed',
-        language: 'TypeScript / Rust',
-        fileCount: 142,
-        licenseSpdx: 'MIT',
-        recreationPromptSnippet: 'Full system recreation prompt for multi-threaded Python/Rust repository intelligence...',
-      },
-      {
-        id: 'hist-2',
-        repoUrl: 'https://github.com/vercel/next.js',
-        repoName: 'next.js',
-        owner: 'vercel',
-        timestamp: '2 hours ago',
-        status: 'completed',
-        language: 'Rust / TypeScript',
-        fileCount: 3840,
-        licenseSpdx: 'MIT',
-        recreationPromptSnippet: 'Extracted Turbopack build engine & React Server Component routing graph specs...',
-      },
-      {
-        id: 'hist-3',
-        repoUrl: 'https://github.com/fastapi/fastapi',
-        repoName: 'fastapi',
-        owner: 'fastapi',
-        timestamp: '1 day ago',
-        status: 'completed',
-        language: 'Python',
-        fileCount: 280,
-        licenseSpdx: 'MIT',
-        recreationPromptSnippet: 'Starlette & Pydantic dependency synthesis prompt with OpenAPI schema generator...',
-      },
-    ];
+    const API_BASE = getApiBase();
+    const res = await fetch(`${API_BASE}/api/sessions`);
+    if (res.ok) return await res.json();
+    return [];
   }
 
   /**
-   * Export session to PDF or Markdown
+   * Delete a saved session
    */
-  static async exportPrompt(promptId: string, format: 'pdf' | 'markdown'): Promise<{ success: boolean; downloadUrl?: string; filename: string }> {
-    try {
-      const res = await fetch(`${API_BASE}/api/export`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ promptId, format }),
-      });
-      if (res.ok) return await res.json();
-    } catch {
-      // Mock fallback
+  static async deleteSession(sessionId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('cmd_delete_session', { id: Number(sessionId) });
+      return;
     }
+    const res = await fetch(`${getApiBase()}/api/sessions/${sessionId}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(`Delete failed (${res.status})`);
+  }
 
-    return {
-      success: true,
-      filename: `git-reverse-recreation-prompt.${format === 'pdf' ? 'pdf' : 'md'}`,
-    };
+  /**
+   * Export session to PDF, Markdown, or AGENTS.md (native offline Rust export inside Tauri)
+   */
+  static async exportPrompt(
+    promptId: string,
+    format: 'pdf' | 'markdown' | 'agents_md',
+  ): Promise<{ success: boolean; downloadUrl?: string; path?: string; filename: string }> {
+    if (isTauriRuntime()) {
+      const result = await tauriInvoke<{
+        success: boolean;
+        filename: string;
+        path: string;
+        format: string;
+      }>('cmd_export_prompt', {
+        id: Number(promptId),
+        format,
+      });
+      return {
+        success: result.success,
+        filename: result.filename,
+        path: result.path,
+      };
+    }
+    const API_BASE = getApiBase();
+    const res = await fetch(`${API_BASE}/api/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ promptId, format }),
+    });
+    if (res.ok) return await res.json();
+    throw new Error(`Export failed (${res.status})`);
+  }
+
+  /**
+   * Fetch local runtime diagnostics and recent rotating log tail
+   */
+  static async getDiagnostics(): Promise<DiagnosticsInfo | null> {
+    if (!isTauriRuntime()) return null;
+    return await tauriInvoke<DiagnosticsInfo>('cmd_get_diagnostics');
+  }
+
+  /**
+   * Stream chat message to Codebase Copilot (emits gris:chat-chunk window events)
+   */
+  static async streamChatMessage(
+    message: string,
+    history: ChatMessage[],
+    sessionId?: string,
+  ): Promise<string> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<string>('cmd_chat_stream', {
+        message,
+        history: history.map((m) => ({ role: m.role, content: m.content })),
+        sessionId: sessionId ? Number(sessionId) : null,
+      });
+    }
+    const reply = await ApiService.sendChatMessage(message, history, sessionId);
+    return reply.content || '';
+  }
+
+  /**
+   * Cancel active streaming Copilot response
+   */
+  static async stopChatStream(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('cmd_stop_chat');
+    }
   }
 
   /**
    * Send chat message to Codebase Copilot
    */
-  static async sendChatMessage(message: string, history: ChatMessage[]): Promise<ChatMessage> {
-    try {
-      const res = await fetch(`${API_BASE}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, history }),
+  static async sendChatMessage(
+    message: string,
+    history: ChatMessage[],
+    sessionId?: string,
+  ): Promise<ChatMessage> {
+    if (isTauriRuntime()) {
+      const content = await tauriInvoke<string>('cmd_chat', {
+        message,
+        history: history.map((m) => ({ role: m.role, content: m.content })),
+        sessionId: sessionId ? Number(sessionId) : null,
       });
-      if (res.ok) return await res.json();
-    } catch {
-      // Fallback simulated response
+      return {
+        id: String(Date.now()),
+        role: 'assistant',
+        content,
+        timestamp: new Date().toISOString(),
+      } as unknown as ChatMessage;
     }
 
-    return {
-      id: `chat-${Date.now()}`,
-      role: 'assistant',
-      content: `Based on the reverse analysis of this repository, here is how the architectural flow operates:\n\n1. **Core Service Dispatcher**: In \`app/services/analyzer.py\`, incoming URLs are parsed using standard regular expressions before being queued into the background worker.\n2. **AST Token Extraction**: The scanner parses all language ASTs to extract entrypoints and exported schemas.\n3. **Recreation Prompt Synthesis**: The prompt engine structures these insights into a standardized system prompt suitable for LLM code generation.`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      citations: [
-        { file: 'app/services/analyzer.py', lineRange: 'L12-L45' },
-        { file: 'workspace/api/main.py', lineRange: 'L24-L50' },
-      ],
-      codeSnippets: [
-        {
-          language: 'python',
-          title: 'app/services/analyzer.py',
-          code: `class RepoAnalyzer:\n    async def process_repo(self, url: str) -> AnalysisResult:\n        repo_meta = await self.clone_or_fetch(url)\n        ast_map = await self.parse_ast_tree(repo_meta.local_path)\n        return await self.build_intelligence_graph(ast_map)`,
-        },
-      ],
-    };
+    const API_BASE = getApiBase();
+    const res = await fetch(`${API_BASE}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, history }),
+    });
+    if (res.ok) return await res.json();
+    throw new Error(`Chat failed (${res.status})`);
   }
 }

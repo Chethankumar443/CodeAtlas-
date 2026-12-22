@@ -1,313 +1,394 @@
 'use client';
-import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Search, ArrowRight, CheckCircle2, Loader2, Terminal, Sparkles } from 'lucide-react';
-import { ThinkingOrbs } from '../motion/ThinkingOrbs';
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  ArrowUpIcon,
+  ArrowUpRightIcon,
+  AlertIcon,
+  FileDirectoryIcon,
+  KeyIcon,
+  XIcon,
+  ShieldCheckIcon,
+} from '@primer/octicons-react';
+import { Button } from '@/components/ui/button';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  Composer,
+  ComposerInput,
+  ComposerActions,
+  ComposerActionGroup,
+  ComposerSubmit,
+  getComposerText,
+  type ComposerValue,
+} from '@/components/ui/composer';
+import { AgentThinking, type ThinkingStep } from '@/components/ui/agent-thinking';
+import type { OrbState } from 'thinking-orbs';
 import { ApiService } from '../../lib/api';
-import type { RepositoryAnalysis } from '../../types';
 
-interface AnalyzePaneProps {
-  onAnalysisStart: (repoUrl: string) => void;
-  onAnalysisComplete: (result: RepositoryAnalysis) => void;
+export type AnalysisMode = 'offline' | 'blueprint';
+export type TokenBudget = 8000 | 32000 | 128000;
+
+export interface AnalysisLogEntry {
+  time: string;
+  level: 'info' | 'ok' | 'warn' | 'err';
+  text: string;
 }
 
-interface Step {
-  id: string;
-  label: string;
-  status: 'idle' | 'running' | 'done' | 'error';
-  detail: string;
+interface HeroProps {
+  hasApiKey?: boolean;
+  providerPreset?: string;
+  composerText: string;
+  onComposerTextChange: (next: string) => void;
+  mode: AnalysisMode;
+  onModeChange: (next: AnalysisMode) => void;
+  tokenBudget: TokenBudget;
+  onTokenBudgetChange: (next: TokenBudget) => void;
+  running: boolean;
+  phaseIdx: number;
+  startedAt?: number;
+  error: string | null;
+  logs: AnalysisLogEntry[];
+  onRunAnalysis: (target: string) => void;
+  onOpenSettings?: () => void;
 }
 
-const PRESETS = [
-  'https://github.com/vercel/next.js',
-  'https://github.com/fastapi/fastapi',
-  'https://github.com/tauri-apps/tauri',
-  'https://github.com/facebook/react',
+const QUICK_REPOS = [
+  { slug: 'tauri-apps/tauri', url: 'https://github.com/tauri-apps/tauri', note: 'Rust · Desktop' },
+  { slug: 'cosscom/ui', url: 'https://github.com/cosscom/ui', note: 'TypeScript · UI' },
+  { slug: 'pallets/flask', url: 'https://github.com/pallets/flask', note: 'Python · Web' },
 ];
 
-export const AnalyzePane: React.FC<AnalyzePaneProps> = ({ onAnalysisStart, onAnalysisComplete }) => {
-  const [url, setUrl] = useState('');
-  const [depth, setDepth] = useState<'quick' | 'deep' | 'recreation'>('recreation');
-  const [analyzing, setAnalyzing] = useState(false);
-  const [error, setError] = useState('');
-  const [logLines, setLogLines] = useState<string[]>([
-    '[INFO] GRIS Engine v1.1.0 ready',
-    '[INFO] FTS5 Knowledge Base loaded',
-    '[INFO] Local secret scanner active (24 key patterns)',
-    '[INFO] Awaiting target repository URL…',
-  ]);
-  const [metaData, setMetaData] = useState<any>(null);
-  const logRef = useRef<HTMLDivElement>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+const MODES: { id: AnalysisMode; label: string; title: string }[] = [
+  { id: 'offline', label: 'Offline Audit', title: '100% free local scan, zero LLM calls' },
+  { id: 'blueprint', label: 'AI Blueprint', title: 'Redacted digest + LLM architecture synthesis' },
+];
 
-  const [steps, setSteps] = useState<Step[]>([
-    { id: '1', label: 'URL & Permissions', status: 'idle', detail: 'Validate GitHub URL and public access' },
-    { id: '2', label: 'Archive Download',  status: 'idle', detail: 'Stream repository tree and manifests' },
-    { id: '3', label: 'AST & Secrets Scan', status: 'idle', detail: 'Extract language symbols, scrub keys' },
-    { id: '4', label: 'Prompt Synthesis',   status: 'idle', detail: 'Stream LLM system recreation prompt' },
-  ]);
+const BUDGETS: { value: TokenBudget; label: string }[] = [
+  { value: 8000, label: '8k' },
+  { value: 32000, label: '32k' },
+  { value: 128000, label: '128k' },
+];
 
-  const patchStep = useCallback((idx: number, patch: Partial<Step>) => {
-    setSteps(prev => prev.map((s, i) => i === idx ? { ...s, ...patch } : s));
-  }, []);
+const THINKING_PHASES: { label: string; state: OrbState }[] = [
+  { label: 'Ingesting repository source…', state: 'searching' },
+  { label: 'Scanning files and redacting secrets locally…', state: 'solving' },
+  { label: 'Synthesizing architecture blueprint…', state: 'weaving' },
+];
 
-  const addLog = useCallback((msg: string) => {
-    setLogLines(prev => [...prev.slice(-80), msg]);
-  }, []);
+function toComposerValue(text: string): ComposerValue {
+  return text ? [{ type: 'text', text }] : [];
+}
+
+export const AnalyzePane: React.FC<HeroProps> = ({
+  hasApiKey = true,
+  providerPreset = 'OpenAI',
+  composerText,
+  onComposerTextChange,
+  mode,
+  onModeChange,
+  tokenBudget,
+  onTokenBudgetChange,
+  running,
+  phaseIdx,
+  startedAt,
+  error,
+  logs,
+  onRunAnalysis,
+  onOpenSettings,
+}) => {
+  const [composerValue, setComposerValue] = useState<ComposerValue>(() =>
+    toComposerValue(composerText),
+  );
+  const [isDragging, setIsDragging] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const logEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [logLines]);
-
-  const handleStart = async (urlOverride?: string) => {
-    const repoUrl = (urlOverride ?? url).trim();
-    setError('');
-    const v = ApiService.validateRepoUrl(repoUrl);
-    if (!v.valid) { setError(v.error || 'Invalid GitHub URL format'); return; }
-
-    setAnalyzing(true);
-    setLogLines([]);
-    setMetaData(null);
-    setSteps(prev => prev.map(s => ({ ...s, status: 'idle' })));
-    patchStep(0, { status: 'running' });
-    onAnalysisStart(repoUrl);
-
-    const API = (import.meta as any).env?.PUBLIC_API_URL || 'http://localhost:8000';
-
-    try {
-      const r = await fetch(`${API}/api/analysis/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: repoUrl, prompt_type: depth === 'quick' ? 'Quick Scan' : 'Clone Prompt' }),
-      });
-      if (!r.ok) throw new Error('Failed to initiate analysis job');
-      const { job_id } = await r.json();
-
-      const ws = new WebSocket(`${API.replace('http', 'ws')}/ws/analysis/${job_id}?url=${encodeURIComponent(repoUrl)}`);
-      wsRef.current = ws;
-
-      ws.onmessage = ({ data }) => {
-        try {
-          const ev = JSON.parse(data);
-          if (ev.type === 'progress') {
-            addLog(`[INFO] ${ev.msg}`);
-            if (ev.msg?.includes('Validating'))  patchStep(0, { status: 'running' });
-            if (ev.msg?.includes('Connecting') || ev.msg?.includes('Download')) {
-              patchStep(0, { status: 'done' }); patchStep(1, { status: 'running' });
-            }
-            if (ev.msg?.includes('Analyzing') || ev.msg?.includes('files')) {
-              patchStep(1, { status: 'done' }); patchStep(2, { status: 'running' });
-            }
-            if (ev.msg?.includes('Generating') || ev.msg?.includes('LLM')) {
-              patchStep(2, { status: 'done' }); patchStep(3, { status: 'running' });
-            }
-          } else if (ev.type === 'meta') {
-            setMetaData(ev.data);
-            patchStep(1, { status: 'done', detail: `${ev.data.file_count} files · ${ev.data.source_license}` });
-            addLog(`[OK] Detected ${ev.data.repo_name} — ${ev.data.file_count} files, license: ${ev.data.source_license}`);
-          } else if (ev.type === 'progress_pct') {
-            const pct = ev.total > 0 ? Math.round((ev.done / ev.total) * 100) : 0;
-            patchStep(2, { status: 'running', detail: `${pct}% scanned (${ev.done}/${ev.total} files)` });
-          } else if (ev.type === 'error') {
-            setError(ev.msg);
-            setAnalyzing(false);
-            addLog(`[ERR] ${ev.msg}`);
-            setSteps(prev => prev.map(s => s.status === 'running' ? { ...s, status: 'error' } : s));
-          } else if (ev.type === 'done') {
-            patchStep(3, { status: 'done', detail: 'Recreation prompt ready' });
-            addLog('[OK] Repository intelligence processing complete.');
-            const result: RepositoryAnalysis = {
-              id: String(ev.session_id),
-              url: repoUrl,
-              owner: repoUrl.split('/')[3] || '',
-              name: repoUrl.split('/')[4] || '',
-              branch: metaData?.branch || 'main',
-              description: '',
-              starsCount: metaData?.stars || 0,
-              forksCount: 0,
-              primaryLanguage: metaData?.languages?.[0] || 'Unknown',
-              languages: (metaData?.languages || []).map((l: string, i: number) => ({
-                name: l, percentage: i === 0 ? 70 : 15, color: '#0070f3',
-              })),
-              fileCount: metaData?.file_count || 0,
-              totalLinesOfCode: 0,
-              sizeFormatted: 'N/A',
-              license: { spdxId: metaData?.source_license || 'MIT', name: metaData?.source_license || 'MIT License', isCopyleft: false, requiresAttribution: true },
-              dependenciesCount: metaData?.dependency_details?.length || 0,
-              astModulesCount: 0,
-              sessionId: ev.session_id,
-              generatedPrompt: ev.prompt,
-            };
-            setAnalyzing(false);
-            onAnalysisComplete(result);
-          }
-        } catch { /* JSON parse error */ }
-      };
-      ws.onerror = () => {
-        addLog('[INFO] Using local fallback demo mode');
-        ApiService.startAnalysis(repoUrl, depth).then(res => {
-          setAnalyzing(false); onAnalysisComplete(res);
-        });
-      };
-    } catch {
-      addLog('[INFO] Using local fallback demo mode');
-      const res = await ApiService.startAnalysis(repoUrl, depth);
-      setAnalyzing(false); onAnalysisComplete(res);
+    const current = getComposerText(composerValue);
+    if (current !== composerText) {
+      setComposerValue(toComposerValue(composerText));
     }
+  }, [composerText]);
+
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [logs]);
+
+  useEffect(() => {
+    const onDragState = (e: Event) => {
+      setIsDragging(Boolean((e as CustomEvent<boolean>).detail));
+    };
+    window.addEventListener('gris:drag-state', onDragState);
+    return () => window.removeEventListener('gris:drag-state', onDragState);
+  }, []);
+
+  const handlePickLocalFolder = async () => {
+    if (running) return;
+    try {
+      const folder = await ApiService.pickLocalFolder();
+      if (folder) {
+        onComposerTextChange(folder);
+        onRunAnalysis(folder);
+      }
+    } catch {}
   };
 
+  const showOnboardingBanner = !hasApiKey && providerPreset !== 'Ollama' && !bannerDismissed;
+  const activePhase = THINKING_PHASES[phaseIdx] || THINKING_PHASES[0];
+  const thinkingSteps: ThinkingStep[] = THINKING_PHASES.map((p, idx) => ({
+    label: p.label.replace('…', ''),
+    status: idx < phaseIdx ? 'complete' : idx === phaseIdx ? 'active' : 'pending',
+  }));
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-
-      {/* Pane Header with Asymmetric Depth Controls */}
-      <div className="pane-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Sparkles size={14} style={{ color: 'var(--color-cyan)' }} />
-          <span className="pane-title">Analyze Repository</span>
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-background">
+      {/* Native Drag-and-Drop Overlay */}
+      {isDragging && (
+        <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-foreground/40 bg-background/90 backdrop-blur-xs">
+          <FileDirectoryIcon size={28} className="mb-2 text-foreground" />
+          <p className="text-[14px] font-medium text-foreground">
+            Drop a local repository folder
+          </p>
+          <p className="mt-0.5 text-[12px] text-muted-foreground">
+            Scans offline in Rust · respects .gitignore · redacts secrets locally
+          </p>
         </div>
-        <div style={{ display: 'flex', gap: 4 }}>
-          {[
-            { id: 'quick', label: 'Quick Scan' },
-            { id: 'deep', label: 'Deep AST' },
-            { id: 'recreation', label: 'Recreation Prompt' },
-          ].map(o => (
-            <button
-              key={o.id}
-              onClick={() => setDepth(o.id as any)}
-              className="btn btn-ghost"
-              style={{
-                height: 24, padding: '0 8px', fontSize: 11,
-                background: depth === o.id ? 'rgba(0,223,216,0.1)' : 'transparent',
-                color: depth === o.id ? 'var(--color-cyan)' : 'var(--color-body)',
-                borderColor: depth === o.id ? 'rgba(0,223,216,0.3)' : 'var(--color-hairline)',
-              }}
-            >
-              {o.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
-      {/* Hero mesh gradient input bar */}
-      <div className="mesh-gradient-wash" style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-hairline)' }}>
-        <div style={{ display: 'flex', gap: 10, marginBottom: 10 }}>
-          <div style={{ position: 'relative', flex: 1 }}>
-            <Search size={14} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-cyan)', pointerEvents: 'none' }} />
-            <input
-              type="text"
-              value={url}
-              onChange={e => setUrl(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleStart()}
-              placeholder="https://github.com/owner/repository"
-              className="input input-mono"
-              style={{ paddingLeft: 36, height: 36, fontSize: 13, background: '#09090b', borderColor: 'var(--color-hairline)' }}
-            />
-          </div>
-          <button
-            onClick={() => handleStart()}
-            disabled={analyzing || !url}
-            className="btn btn-primary"
-            style={{ height: 36, padding: '0 18px', gap: 6 }}
-          >
-            {analyzing ? (
-              <ThinkingOrbs label="Analyzing…" size="sm" />
-            ) : (
-              <><span>Reverse Repo</span><ArrowRight size={14} /></>
-            )}
-          </button>
-        </div>
-
-        {error && (
-          <div style={{ fontSize: 12, color: 'var(--color-red)', fontFamily: 'var(--font-mono)', marginBottom: 8 }}>
-            {error}
-          </div>
-        )}
-
-        {/* Presets */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span className="eyebrow" style={{ fontSize: 10 }}>Preset Repos:</span>
-          {PRESETS.map(p => (
-            <button
-              key={p}
-              onClick={() => { setUrl(p); handleStart(p); }}
-              className="btn btn-ghost"
-              style={{ height: 22, padding: '0 8px', fontSize: 11, fontFamily: 'var(--font-mono)' }}
-            >
-              {p.replace('https://github.com/', '')}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* 2-Column Split Workspace */}
-      <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '260px 1fr', overflow: 'hidden' }}>
-
-        {/* Left: Pipeline Steps */}
-        <div style={{ borderRight: '1px solid var(--color-hairline)', background: '#0d0d10', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div className="panel-section" style={{ flex: 1, overflowY: 'auto' }}>
-            <div className="eyebrow" style={{ marginBottom: 12 }}>Pipeline Execution</div>
-            {steps.map((step, idx) => (
-              <div key={step.id} style={{ display: 'flex', gap: 10, marginBottom: 14 }}>
-                <div style={{ marginTop: 2, flexShrink: 0 }}>
-                  {step.status === 'done' && <CheckCircle2 size={16} style={{ color: 'var(--color-emerald)' }} />}
-                  {step.status === 'running' && <Loader2 size={16} className="animate-spin" style={{ color: 'var(--color-cyan)' }} />}
-                  {step.status === 'error' && <div className="status-dot error" style={{ width: 16, height: 16 }} />}
-                  {step.status === 'idle' && (
-                    <div style={{ width: 18, height: 18, borderRadius: '50%', border: '1px solid var(--color-hairline)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--color-faint)' }}>
-                      {idx + 1}
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: step.status === 'running' ? 'var(--color-cyan)' : step.status === 'done' ? 'var(--color-ink)' : 'var(--color-mute)' }}>
-                    {step.label}
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--color-mute)', marginTop: 2 }}>{step.detail}</div>
-                </div>
+      {/* Scrollable Content Area */}
+      <div className="flex-1 overflow-y-auto px-6 py-8">
+        <div className="mx-auto flex w-full max-w-[740px] flex-col gris-rise">
+          {/* Progressive, Value-First Onboarding Strip */}
+          {showOnboardingBanner && (
+            <div className="mb-5 flex items-center justify-between gap-3 rounded-lg border border-border bg-card/70 px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5 text-[12.5px]">
+                <ShieldCheckIcon size={15} className="shrink-0 text-emerald-500" />
+                <span className="text-muted-foreground">
+                  <span className="font-medium text-foreground">Offline Audit ready.</span>{' '}
+                  Local scans & secret redaction are free. Add a free OpenRouter or Groq key to unlock AI Blueprint & Copilot.
+                </span>
               </div>
-            ))}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onOpenSettings && (
+                  <Button size="xs" variant="secondary" onClick={onOpenSettings}>
+                    <KeyIcon size={12} />
+                    <span>Connect key</span>
+                  </Button>
+                )}
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Dismiss readiness notice"
+                  onClick={() => setBannerDismissed(true)}
+                >
+                  <XIcon size={12} />
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Workbench Title */}
+          <div className="mb-6">
+            <h1 className="text-[19px] font-semibold tracking-tight text-foreground">
+              Analyze repository
+            </h1>
+            <p className="mt-1 text-[13px] text-muted-foreground">
+              Ingest a GitHub URL or drop a local folder—redacts credentials offline, audits dependencies, and slices context to your token budget.
+            </p>
           </div>
 
-          {/* Meta detection card */}
-          {metaData && (
-            <div className="panel-section" style={{ flexShrink: 0, background: 'var(--color-canvas)' }}>
-              <div className="eyebrow" style={{ marginBottom: 6 }}>Detected Manifest</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                <span className="badge badge-cyan">{metaData.repo_name}</span>
-                <span className="badge">{metaData.file_count} files</span>
-                <span className="badge badge-green">{metaData.source_license}</span>
+          {/* One-Click Sample Targets */}
+          <div data-tour="sample-targets">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <span>Quick start — click to analyze</span>
+              <span className="font-mono text-[10.5px] opacity-75">or drop a local folder</span>
+            </div>
+            <div className="divide-y divide-border rounded-lg border border-border bg-card/50">
+              {QUICK_REPOS.map((item) => (
+                <button
+                  key={item.slug}
+                  type="button"
+                  onClick={() => {
+                    onComposerTextChange(item.url);
+                    onRunAnalysis(item.url);
+                  }}
+                  disabled={running}
+                  className="group flex w-full items-center justify-between px-3.5 py-2.5 text-left transition-all duration-150 hover:bg-accent/50 active:scale-[0.995] cursor-pointer disabled:opacity-50"
+                >
+                  <span className="font-mono text-[12.5px] text-foreground">
+                    {item.slug}
+                  </span>
+                  <span className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+                    <span>{item.note}</span>
+                    <ArrowUpRightIcon
+                      size={13}
+                      className="opacity-40 transition-opacity group-hover:opacity-100"
+                    />
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Numbered Agent UI Thinking Animation */}
+          {running && (
+            <AgentThinking
+              label={activePhase.label}
+              state={activePhase.state}
+              steps={thinkingSteps}
+              startedAt={startedAt}
+              className="mt-5"
+            />
+          )}
+
+          {error && (
+            <Alert variant="error" className="mt-4">
+              <AlertIcon size={14} />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          {/* Pipeline Stream */}
+          {logs.length > 0 && (
+            <div className="mt-5 overflow-hidden rounded-lg border border-border">
+              <div className="flex items-center justify-between border-b border-border bg-muted/40 px-3.5 py-2">
+                <span className="font-mono text-[11px] font-medium text-foreground">
+                  Pipeline output
+                </span>
+                <span className="flex items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      running
+                        ? 'bg-blue-500 animate-pulse'
+                        : error
+                          ? 'bg-destructive'
+                          : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span>{running ? 'running' : error ? 'failed' : 'complete'}</span>
+                </span>
+              </div>
+              <div
+                className="max-h-[210px] overflow-y-auto px-3.5 py-3 font-mono text-[11.5px] leading-relaxed tabular-nums"
+                style={{ background: 'var(--gris-terminal-bg)', color: 'var(--gris-terminal-fg)' }}
+              >
+                {logs.map((entry, idx) => (
+                  <div key={idx} className="flex gap-3">
+                    <span className="shrink-0 text-zinc-500">{entry.time}</span>
+                    <span
+                      className={
+                        entry.level === 'ok'
+                          ? 'text-emerald-400'
+                          : entry.level === 'err'
+                            ? 'text-red-400'
+                            : entry.level === 'warn'
+                              ? 'text-amber-400'
+                              : 'text-zinc-300'
+                      }
+                    >
+                      {entry.text}
+                    </span>
+                  </div>
+                ))}
+                <div ref={logEndRef} />
               </div>
             </div>
           )}
         </div>
+      </div>
 
-        {/* Right: Live Terminal Log Feed */}
-        <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', borderBottom: '1px solid var(--color-hairline)', background: '#0d0d10', flexShrink: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Terminal size={12} style={{ color: 'var(--color-cyan)' }} />
-              <span className="eyebrow">Realtime Stream Output</span>
-            </div>
-            {analyzing && <div className="status-dot ok animate-pulse-glow" />}
-          </div>
-
-          <div ref={logRef} className="log-surface" style={{ flex: 1, border: 'none', borderRadius: 0 }}>
-            {logLines.map((l, i) => (
-              <div
-                key={i}
-                className={
-                  l.startsWith('[ERR]')  ? 'log-line-error' :
-                  l.startsWith('[OK]')   ? 'log-line-ok' :
-                  l.startsWith('[WARN]') ? 'log-line-warn' :
-                  l.startsWith('[INFO]') ? 'log-line-info' :
-                  'log-line-mute'
-                }
-              >
-                {l}
-              </div>
-            ))}
-          </div>
+      {/* Bottom-Pinned Official coss UI Composer */}
+      <div className="px-6 pb-5 pt-2">
+        <div className="mx-auto max-w-[740px]" data-tour="analyze-composer">
+          <Composer
+            value={composerValue}
+            onValueChange={(val) => {
+              setComposerValue(val);
+              onComposerTextChange(getComposerText(val));
+            }}
+            onSubmit={(val) => {
+              const target = getComposerText(val).trim();
+              if (target) onRunAnalysis(target);
+            }}
+            submitDisabled={running}
+            disabled={running}
+            submitOnEnter="desktop"
+          >
+            <ComposerInput
+              aria-label="GitHub repository URL or local folder path"
+              placeholder="https://github.com/owner/repo or C:\path\to\local-repo"
+              className="font-mono text-[13px]"
+              render={<textarea rows={1} />}
+            />
+            <ComposerActions>
+              <ComposerActionGroup>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={handlePickLocalFolder}
+                  disabled={running}
+                  data-tour="local-folder-btn"
+                  title="Pick a local repository folder (Ctrl+O)"
+                >
+                  <FileDirectoryIcon size={13} />
+                  <span>Local folder</span>
+                </Button>
+                <div className="mx-0.5 h-3.5 w-px bg-border" />
+                {MODES.map((m) => (
+                  <Button
+                    key={m.id}
+                    type="button"
+                    size="xs"
+                    variant={mode === m.id ? 'secondary' : 'ghost'}
+                    onClick={() => onModeChange(m.id)}
+                    disabled={running}
+                    title={m.title}
+                    className={
+                      mode === m.id
+                        ? 'font-medium text-foreground'
+                        : 'font-normal text-muted-foreground'
+                    }
+                  >
+                    {m.label}
+                  </Button>
+                ))}
+              </ComposerActionGroup>
+              <ComposerActionGroup align="end">
+                <div
+                  className="hidden sm:flex items-center gap-0.5 rounded-md border border-border bg-muted/30 p-0.5"
+                  title="Token budget slicer (keeps digest within free-tier context limits)"
+                >
+                  {BUDGETS.map((b) => (
+                    <button
+                      key={b.value}
+                      type="button"
+                      disabled={running}
+                      onClick={() => onTokenBudgetChange(b.value)}
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+                        tokenBudget === b.value
+                          ? 'bg-background font-medium text-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+                <ComposerSubmit
+                  render={
+                    <Button
+                      size="icon-sm"
+                      aria-label="Analyze repository"
+                      disabled={running}
+                    >
+                      <ArrowUpIcon size={14} />
+                    </Button>
+                  }
+                />
+              </ComposerActionGroup>
+            </ComposerActions>
+          </Composer>
         </div>
-
       </div>
     </div>
   );

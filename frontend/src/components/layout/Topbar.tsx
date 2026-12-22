@@ -1,32 +1,55 @@
 'use client';
 import React, { useState } from 'react';
-import { ChevronRight, Search, Settings, Minus, Square, Copy, X } from 'lucide-react';
+import {
+  ChevronRightIcon,
+  DashIcon,
+  ScreenFullIcon,
+  ScreenNormalIcon,
+  XIcon,
+  SunIcon,
+  MoonIcon,
+} from '@primer/octicons-react';
+import { Button } from '@/components/ui/button';
+import { GrisLogo } from '@/components/ui/gris-logo';
 
 interface TopbarProps {
   activeTab: string;
   repoName?: string;
-  onOpenSettings: () => void;
-  onOpenCommandPalette: () => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
 }
 
-export const Topbar: React.FC<TopbarProps> = ({ activeTab, repoName, onOpenSettings, onOpenCommandPalette }) => {
-  const [maximized, setMaximized] = useState(false);
+const TAB_LABELS: Record<string, string> = {
+  analyze: 'Analyze',
+  insights: 'Insights',
+  chat: 'Copilot',
+  history: 'History',
+  settings: 'Settings',
+};
 
-  const labels: Record<string, string> = {
-    analyze:  'Analyze',
-    insights: 'Insights',
-    chat:     'Copilot',
-    history:  'History',
-  };
+export const Topbar: React.FC<TopbarProps> = ({
+  activeTab,
+  repoName,
+  theme = 'dark',
+  onToggleTheme,
+}) => {
+  const [maximized, setMaximized] = useState(false);
+  const desktopBridge = typeof window !== 'undefined' ? (window as any).grisDesktop : null;
 
   const handleMinimize = () => {
-    if (typeof window !== 'undefined') {
-      // In webview / browser mode, blur active element
+    if (desktopBridge?.minimize) {
+      desktopBridge.minimize();
+    } else if (typeof window !== 'undefined') {
       (document.activeElement as HTMLElement)?.blur();
     }
   };
 
   const handleMaximize = () => {
+    if (desktopBridge?.toggleMaximize) {
+      desktopBridge.toggleMaximize();
+      setMaximized((prev) => !prev);
+      return;
+    }
     if (typeof window !== 'undefined') {
       if (!document.fullscreenElement) {
         document.documentElement.requestFullscreen().catch(() => {});
@@ -39,95 +62,78 @@ export const Topbar: React.FC<TopbarProps> = ({ activeTab, repoName, onOpenSetti
   };
 
   const handleClose = () => {
-    if (typeof window !== 'undefined') {
-      try {
-        window.close();
-      } catch {
-        // Fallback for browser security policy
-      }
+    if (desktopBridge?.close) {
+      desktopBridge.close();
+    } else if (typeof window !== 'undefined') {
+      try { window.close(); } catch {}
     }
   };
 
   return (
-    <header className="app-topbar" style={{ background: '#09090b' }}>
-      {/* Left: Windows 11 App Icon & Title */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <img
-          src="/favicon.svg"
-          alt="Git Reverse"
-          style={{ width: 16, height: 16, objectFit: 'contain' }}
-        />
-        <span style={{ fontSize: 12, fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--color-ink)' }}>
-          Git Reverse Intelligence System
-        </span>
-        <span className="badge badge-cyan" style={{ fontSize: 9, padding: '0 5px' }}>v1.1.0</span>
-      </div>
+    <header className="gris-drag-region col-span-full flex h-10 items-center justify-between border-b border-border bg-background px-3 select-none">
+      {/* Left: Brand Mark & Breadcrumb */}
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 pr-1">
+          <GrisLogo size={18} />
+          <span className="text-[12.5px] font-semibold tracking-tight text-foreground">
+            GRIS
+          </span>
+        </div>
 
-      {/* Center: Dynamic Path */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--color-mute)' }}>
-        <span style={{ color: 'var(--color-cyan)', fontWeight: 500 }}>{labels[activeTab] || activeTab}</span>
+        <ChevronRightIcon size={12} className="shrink-0 text-muted-foreground/45" />
+        <span className="text-[12px] font-medium text-foreground">
+          {TAB_LABELS[activeTab] || activeTab}
+        </span>
+
         {repoName && (
           <>
-            <ChevronRight size={10} style={{ color: 'var(--color-faint)' }} />
-            <span style={{ color: 'var(--color-body)', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <ChevronRightIcon size={12} className="shrink-0 text-muted-foreground/45" />
+            <span className="max-w-[240px] truncate font-mono text-[11.5px] text-muted-foreground">
               {repoName}
             </span>
           </>
         )}
       </div>
 
-      {/* Right: Search, Settings, Windows 11 Native Controls */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-        <button
-          onClick={onOpenCommandPalette}
-          className="btn btn-ghost"
-          style={{ height: 26, padding: '0 8px', fontSize: 11, gap: 5 }}
-          title="Command Palette (Ctrl+K)"
-        >
-          <Search size={11} style={{ color: 'var(--color-cyan)' }} />
-          <span>Search</span>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--color-faint)', border: '1px solid var(--color-hairline)', borderRadius: 3, padding: '0 4px', background: 'var(--color-canvas)' }}>Ctrl+K</span>
-        </button>
+      {/* Right: Theme Toggle & Native Window Controls */}
+      <div className="gris-no-drag flex items-center gap-1">
+        {onToggleTheme && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={onToggleTheme}
+            className="h-6.5 w-6.5 text-muted-foreground hover:text-foreground"
+            aria-label="Toggle color theme"
+            title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+          >
+            {theme === 'light' ? <MoonIcon size={13} /> : <SunIcon size={13} />}
+          </Button>
+        )}
 
-        <button onClick={onOpenSettings} className="btn btn-ghost" style={{ height: 26, padding: '0 8px' }} title="Settings (Ctrl+,)">
-          <Settings size={12} style={{ color: 'var(--color-body)' }} />
-        </button>
-
-        {/* Windows 11 Titlebar Button Controls */}
-        <div style={{ display: 'flex', alignItems: 'center', height: '100%', marginLeft: 6 }}>
+        <div className="ml-1 flex items-center border-l border-border pl-1">
           <button
+            type="button"
             onClick={handleMinimize}
-            className="win-btn"
-            style={{ width: 44, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-body)', transition: 'background 0.1s' }}
+            className="inline-flex h-6.5 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
             title="Minimize"
           >
-            <Minus size={12} />
+            <DashIcon size={12} />
           </button>
-
           <button
+            type="button"
             onClick={handleMaximize}
-            className="win-btn"
-            style={{ width: 44, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-body)', transition: 'background 0.1s' }}
+            className="inline-flex h-6.5 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
             title={maximized ? 'Restore' : 'Maximize'}
           >
-            {maximized ? <Copy size={11} /> : <Square size={10} />}
+            {maximized ? <ScreenNormalIcon size={11} /> : <ScreenFullIcon size={11} />}
           </button>
-
           <button
+            type="button"
             onClick={handleClose}
-            className="win-btn-close"
-            style={{ width: 44, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--color-body)', transition: 'all 0.1s' }}
-            title="Close Window"
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = '#e81123';
-              e.currentTarget.style.color = '#ffffff';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'transparent';
-              e.currentTarget.style.color = 'var(--color-body)';
-            }}
+            className="inline-flex h-6.5 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-destructive hover:text-white cursor-pointer"
+            title="Close"
           >
-            <X size={13} />
+            <XIcon size={12} />
           </button>
         </div>
       </div>
