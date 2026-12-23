@@ -200,9 +200,12 @@ fn cmd_health() -> Result<HealthStats, String> {
 fn cmd_get_diagnostics() -> Result<DiagnosticsPayload, String> {
     let cfg = load_config();
     let health = health_stats().unwrap_or(HealthStats {
-        ok: false,
-        total_sessions: 0,
+        status: "error".into(),
+        session_count: 0,
+        complete_count: 0,
         db_path: "unknown".into(),
+        db_size_kb: 0.0,
+        disk_free_gb: 0.0,
     });
     let lp = log_file_path();
     let recent_logs = std::fs::read_to_string(&lp)
@@ -220,7 +223,7 @@ fn cmd_get_diagnostics() -> Result<DiagnosticsPayload, String> {
         provider: cfg.provider_preset,
         model: cfg.model_id,
         db_path: health.db_path,
-        total_sessions: health.total_sessions,
+        total_sessions: health.session_count,
         log_path: lp.to_string_lossy().to_string(),
         recent_logs,
     })
