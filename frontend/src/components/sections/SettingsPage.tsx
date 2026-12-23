@@ -63,6 +63,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ theme, onToggleTheme
   const [hasApiKey, setHasApiKey] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsInfo | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
+  const [copiedMcp, setCopiedMcp] = useState(false);
   const [hasGithubToken, setHasGithubToken] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [detectedLabel, setDetectedLabel] = useState<string | null>(null);
@@ -505,7 +506,55 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ theme, onToggleTheme
 
         <Separator />
 
-        {/* 4. Diagnostics & Onboarding */}
+        {/* 4. Local MCP Server (--mcp) */}
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-[13px] font-medium text-foreground">Local MCP Server</span>
+                <Badge variant="info" className="font-mono text-[10px]">stdio · read-only</Badge>
+              </div>
+              <p className="mt-0.5 text-[12px] text-muted-foreground">
+                Connect Cursor, Claude Desktop, or Windsurf directly to your local SQLite Code Graph using <code className="font-mono text-[11px]">--mcp</code>.
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={async () => {
+                const mcpConfig = JSON.stringify(
+                  {
+                    mcpServers: {
+                      codeatlas: {
+                        command: 'gris-desktop.exe',
+                        args: ['--mcp'],
+                      },
+                    },
+                  },
+                  null,
+                  2,
+                );
+                await navigator.clipboard.writeText(mcpConfig).catch(() => {});
+                setCopiedMcp(true);
+                setTimeout(() => setCopiedMcp(false), 2000);
+              }}
+            >
+              {copiedMcp ? <CheckIcon size={12} className="text-emerald-500" /> : <CopyIcon size={12} />}
+              <span>{copiedMcp ? 'Copied MCP Config' : 'Copy MCP Config'}</span>
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {['list_indexed_repos', 'search_symbols', 'get_file_slice', 'get_neighbors', 'get_graph_summary'].map((tool) => (
+              <Badge key={tool} variant="outline" className="font-mono text-[10px]">
+                {tool}
+              </Badge>
+            ))}
+          </div>
+        </section>
+
+        <Separator />
+
+        {/* 5. Diagnostics & Onboarding */}
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
