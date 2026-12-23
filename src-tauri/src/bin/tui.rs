@@ -59,15 +59,16 @@ const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const COLLAPSE_PREVIEW_LINES: usize = 8;
 const POPUP_MAX_ROWS: usize = 8;
 
-/// Cohesive green-blue (teal-cyan) palette that respects `NO_COLOR`.
-/// Inherits the user's terminal background instead of painting a heavy canvas.
+/// Pure monochrome black-and-white palette aligned with CodeAtlas Desktop.
+/// Uses neutral zinc/grayscale hierarchy and respects `NO_COLOR`.
 #[derive(Debug, Clone, Copy)]
 struct Theme {
     no_color: bool,
-    teal: Color,       // primary green-blue accent
-    teal_bright: Color,// bright mint-cyan highlight
-    teal_bg: Color,    // soft deep-teal selection fill
-    teal_dim: Color,   // subtle border / muted accent
+    fg_bright: Color,
+    fg_muted: Color,
+    bg_selected: Color,
+    border_dim: Color,
+    border_active: Color,
     warn: Color,
     err: Color,
 }
@@ -77,12 +78,13 @@ impl Theme {
         let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
         Self {
             no_color,
-            teal: Color::Rgb(45, 212, 191),        // teal-400
-            teal_bright: Color::Rgb(153, 246, 228), // teal-200
-            teal_bg: Color::Rgb(15, 48, 52),        // deep green-blue fill
-            teal_dim: Color::Rgb(34, 128, 124),     // muted teal border
-            warn: Color::Rgb(251, 191, 36),         // amber
-            err: Color::Rgb(248, 113, 113),         // rose
+            fg_bright: Color::Rgb(250, 250, 250),     // zinc-50 (crisp white)
+            fg_muted: Color::Rgb(140, 140, 150),      // neutral gray
+            bg_selected: Color::Rgb(39, 39, 42),      // zinc-800 (subtle selection fill)
+            border_dim: Color::Rgb(63, 63, 70),       // zinc-700
+            border_active: Color::Rgb(228, 228, 231), // zinc-200
+            warn: Color::Rgb(212, 212, 216),          // zinc-300 (quiet monochrome warn)
+            err: Color::Rgb(248, 113, 113),           // soft red strictly for errors
         }
     }
 
@@ -95,14 +97,18 @@ impl Theme {
     }
 
     fn dim(&self) -> Style {
-        Style::default().add_modifier(Modifier::DIM)
+        if self.no_color {
+            Style::default().add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(self.fg_muted)
+        }
     }
 
     fn accent(&self) -> Style {
         if self.no_color {
             Style::default().add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(self.teal)
+            Style::default().fg(self.fg_bright)
         }
     }
 
@@ -114,7 +120,7 @@ impl Theme {
         if self.no_color {
             Style::default().add_modifier(Modifier::DIM)
         } else {
-            Style::default().fg(self.teal_dim)
+            Style::default().fg(self.border_dim)
         }
     }
 
@@ -123,8 +129,8 @@ impl Theme {
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
         } else {
             Style::default()
-                .bg(self.teal_bg)
-                .fg(self.teal_bright)
+                .bg(self.bg_selected)
+                .fg(self.fg_bright)
                 .add_modifier(Modifier::BOLD)
         }
     }
@@ -133,7 +139,7 @@ impl Theme {
         if self.no_color {
             Style::default().add_modifier(Modifier::REVERSED)
         } else {
-            Style::default().bg(self.teal_bg).fg(self.teal)
+            Style::default().bg(self.bg_selected).fg(self.fg_muted)
         }
     }
 
@@ -141,23 +147,19 @@ impl Theme {
         if self.no_color {
             Style::default().add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(self.teal)
+            Style::default().fg(self.border_active)
         }
     }
 
     fn badge_arg(&self) -> Style {
-        if self.no_color {
-            Style::default().add_modifier(Modifier::DIM)
-        } else {
-            Style::default().fg(self.warn)
-        }
+        self.dim()
     }
 
     fn warn(&self) -> Style {
         if self.no_color {
             Style::default().add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(self.warn)
+            Style::default().fg(self.warn).add_modifier(Modifier::BOLD)
         }
     }
 
@@ -165,7 +167,7 @@ impl Theme {
         if self.no_color {
             Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
-            Style::default().fg(self.err)
+            Style::default().fg(self.err).add_modifier(Modifier::BOLD)
         }
     }
 }
