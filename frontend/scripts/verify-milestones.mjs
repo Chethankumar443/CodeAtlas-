@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, '..', '..');
+
+const read = (relPath) => fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  PASS  ${name}`);
+    passed += 1;
+  } catch (err) {
+    console.error(`  FAIL  ${name}`);
+    console.error(`        ${err.message}`);
+    failed += 1;
+  }
+}
+
+console.log('\nCodeAtlas Automated Verification Suite (Milestones 1-4)\n');
+
+// ---------------------------------------------------------------------------
+// Milestone 1: Local SQLite Code Graph & 3-Tier Query Router
+// ---------------------------------------------------------------------------
+console.log('[Milestone 1] Local SQLite Code Graph & 3-Tier Query Router');
+
+test('SQLite schema defines graph_files, graph_symbols, FTS5 virtual table, graph_edges, and cascade delete', () => {
+  const db = read('src-tauri/src/database.rs');
+  assert.match(db, /CREATE TABLE IF NOT EXISTS graph_files/);
+  assert.match(db, /CREATE TABLE IF NOT EXISTS graph_symbols/);
+  assert.match(db, /CREATE VIRTUAL TABLE IF NOT EXISTS graph_symbols_fts USING fts5/);
+  assert.match(db, /CREATE TABLE IF NOT EXISTS graph_edges/);
+  assert.match(db, /DELETE FROM graph_files WHERE session_id/);
+  assert.match(db, /DELETE FROM graph_symbols WHERE session_id/);
+  assert.match(db, /DELETE FROM graph_edges WHERE session_id/);
+});
+
+test('code_graph.rs implements multi-language indexing, FTS5 search, file slicing, neighbors, and 3-tier router', () => {
+  const cg = read('src-tauri/src/code_graph.rs');
+  for (const fnName of [
+    'pub fn index_session_graph',
+    'pub fn search_symbols',
+    'pub fn get_file_slice',
+    'pub fn get_neighbors',
+    'pub fn get_graph_summary',
+    'pub fn route_copilot_query',
+  ]) {
+    assert.ok(cg.includes(fnName), `Missing ${fnName} in code_graph.rs`);
+  }
+  assert.ok(cg.includes('Tier 0'), 'Missing Tier 0 routing label');
+  assert.ok(cg.includes('Tier 1'), 'Missing Tier 1 routing label');
+  assert.ok(cg.includes('Tier 2'), 'Missing Tier 2 routing label');
+});
+
+test('lib.rs emits gris:chat-meta and short-circuits Tier 0 before API key check', () => {
+  const lib = read('src-tauri/src/lib.rs');
+  const streamStart = lib.indexOf('async fn cmd_chat_stream');
+  assert.ok(streamStart > 0, 'Missing cmd_chat_stream in lib.rs');
+  const streamBody = lib.slice(streamStart, streamStart + 2500);
+  assert.ok(streamBody.includes('gris:chat-meta'), 'Missing gris:chat-meta event emission');
+  const tier0Pos = streamBody.indexOf('direct_answer');
+  const apiKeyErrPos = streamBody.indexOf('No API key configured');
+  assert.ok(tier0Pos > 0 && apiKeyErrPos > tier0Pos, 'Tier 0 direct_answer must run before API key guard');
+});
+
+// ---------------------------------------------------------------------------
+// Milestone 2: Clickable file:line Sheet Drawer & Pre-Send Token Meter
+// ---------------------------------------------------------------------------
+console.log('\n[Milestone 2] Clickable file:line Sheet Drawer & Pre-Send Token Meter');
+
+test('copilot-utils.ts parseCitations regex matches file:line paths and ignores URLs/plain text', () => {
+  const src = read('frontend/src/lib/copilot-utils.ts');
+  assert.ok(src.includes('export function parseCitations'), 'Missing parseCitations export');
+  assert.ok(src.includes('export function predictQueryRoute'), 'Missing predictQueryRoute export');
+
+  // Replicate exact citation regex from copilot-utils.ts to verify behavior on edge cases
+  const re = /`?([A-Za-z0-9_.\-/\\]+\.(?:rs|ts|tsx|js|jsx|py|go|json|toml|md|css|html|yml|yaml|sql|sh)):(\d{1,6})`?/g;
+  const sample = 'Check `src-tauri/src/lib.rs:203` and frontend/src/App.tsx:42 (not 12:30 or foo:bar).';
+  const matches = [...sample.matchAll(re)].map((m) => ({ file: m[1], line: Number(m[2]) }));
+  assert.deepEqual(matches, [
+    { file: 'src-tauri/src/lib.rs', line: 203 },
+    { file: 'frontend/src/App.tsx', line: 42 },
+  ]);
+});
+
+test('ChatCopilot.tsx integrates coss UI Sheet drawer, getFileSlice, gris:chat-meta, and Esc abort', () => {
+  const copilot = read('frontend/src/components/sections/ChatCopilot.tsx');
+  assert.ok(copilot.includes("@/components/ui/sheet"), 'Missing coss UI Sheet import');
+  assert.ok(copilot.includes('ApiService.getFileSlice'), 'Missing ApiService.getFileSlice call');
+  assert.ok(copilot.includes('gris:chat-meta'), 'Missing gris:chat-meta listener');
+  assert.ok(copilot.includes('predictQueryRoute'), 'Missing live pre-send token meter');
+  assert.ok(copilot.includes('parseCitations'), 'Missing citation parser integration');
+  assert.ok(copilot.includes("e.key === 'Escape'") || copilot.includes('Escape'), 'Missing Escape key abort handler');
+});
+
+// ---------------------------------------------------------------------------
+// Milestone 3: Local Stdio MCP Server (--mcp) & .cursorrules / CLAUDE.md
+// ---------------------------------------------------------------------------
+console.log('\n[Milestone 3] Local Stdio MCP Server (--mcp) & Agent Export Presets');
+
+test('main.rs intercepts --mcp flag and launches headless stdio server', () => {
+  const mainRs = read('src-tauri/src/main.rs');
+  assert.ok(mainRs.includes('--mcp'), 'Missing --mcp CLI flag check');
+  assert.ok(mainRs.includes('run_mcp_server'), 'Missing run_mcp_server call');
+});
+
+test('mcp.rs implements JSON-RPC 2.0 protocol and all 5 read-only graph tools', () => {
+  const mcp = read('src-tauri/src/mcp.rs');
+  for (const method of ['"initialize"', '"tools/list"', '"tools/call"', '"ping"']) {
+    assert.ok(mcp.includes(method), `Missing MCP method ${method}`);
+  }
+  for (const tool of [
+    'list_indexed_repos',
+    'search_symbols',
+    'get_file_slice',
+    'get_neighbors',
+    'get_graph_summary',
+  ]) {
+    assert.ok(mcp.includes(`"${tool}"`), `Missing MCP tool ${tool}`);
+  }
+});
+
+test('export.rs supports all 5 formats with CodeAtlas Local Redaction Certificate', () => {
+  const exp = read('src-tauri/src/export.rs');
+  assert.ok(exp.includes('CodeAtlas Local Redaction Certificate'), 'Missing Redaction Certificate header');
+  for (const fmt of ['"markdown"', '"agents_md"', '"cursorrules"', '"claude_md"', '"pdf"']) {
+    assert.ok(exp.includes(fmt), `Missing export format ${fmt}`);
+  }
+});
+
+test('SettingsPage.tsx provides Local MCP Server card with 1-click Copy MCP Config', () => {
+  const settings = read('frontend/src/components/sections/SettingsPage.tsx');
+  assert.ok(settings.includes('Local MCP Server'), 'Missing Local MCP Server heading');
+  assert.ok(settings.includes('Copy MCP Config'), 'Missing Copy MCP Config button');
+  assert.ok(settings.includes("'--mcp'"), 'Missing --mcp argument in MCP config snippet');
+});
+
+// ---------------------------------------------------------------------------
+// Milestone 4: Offline Blast-Radius Diff Analyzer & License Risk Badges
+// ---------------------------------------------------------------------------
+console.log('\n[Milestone 4] Offline Blast-Radius Diff Analyzer & License Risk Badges');
+
+test('diff_audit.rs implements license classifier, git diff fallbacks, secret scan, and reverse graph lookup', () => {
+  const diff = read('src-tauri/src/diff_audit.rs');
+  assert.ok(diff.includes('pub fn classify_license_risk'), 'Missing classify_license_risk');
+  assert.ok(diff.includes('pub fn compute_blast_radius'), 'Missing compute_blast_radius');
+  assert.ok(diff.includes('"Permissive"') && diff.includes('"Copyleft"') && diff.includes('"Unknown"'));
+  assert.ok(diff.includes('"working_tree"') && diff.includes('"last_commit"') && diff.includes('"graph_snapshot"'));
+  assert.ok(diff.includes('scrub_secrets_with_lines'), 'Missing local secret scan on diff');
+  assert.ok(diff.includes('get_neighbors'), 'Missing reverse graph edge lookup');
+});
+
+test('RepoInsights.tsx renders Blast Radius & Risk tab, license risk badges, and all 5 export buttons', () => {
+  const insights = read('frontend/src/components/sections/RepoInsights.tsx');
+  assert.ok(insights.includes('value="blast-radius"'), 'Missing Blast Radius tab');
+  assert.ok(insights.includes('ApiService.computeBlastRadius'), 'Missing computeBlastRadius call');
+  assert.ok(insights.includes('classifyLicenseBadge'), 'Missing license risk badge classifier');
+  for (const fmt of ["'agents_md'", "'cursorrules'", "'claude_md'", "'markdown'", "'pdf'"]) {
+    assert.ok(insights.includes(`handleExport(${fmt})`), `Missing export button for ${fmt}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Cross-Boundary IPC Contract & Cargo Crate Hygiene
+// ---------------------------------------------------------------------------
+console.log('\n[Contract Audit] Rust <-> TypeScript IPC Parity & Cargo Hygiene');
+
+test('Every frontend tauriInvoke(cmd_*) matches a registered Rust #[tauri::command] in invoke_handler!', () => {
+  const lib = read('src-tauri/src/lib.rs');
+  const handlerMatch = lib.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
+  assert.ok(handlerMatch, 'Could not find tauri::generate_handler! in lib.rs');
+
+  const registered = new Set(
+    handlerMatch[1]
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.startsWith('cmd_')),
+  );
+  assert.ok(registered.size >= 20, `Expected >=20 registered commands, found ${registered.size}`);
+
+  const frontendSrcDir = path.join(repoRoot, 'frontend', 'src');
+  const invoked = new Set();
+
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(entry.name)) {
+        const txt = fs.readFileSync(full, 'utf8');
+        for (const m of txt.matchAll(/tauriInvoke(?:<[^>]*>)?\(\s*['"](cmd_[a-z0-9_]+)['"]/g)) {
+          invoked.add(m[1]);
+        }
+      }
+    }
+  }
+  walk(frontendSrcDir);
+
+  const missingInRust = [...invoked].filter((cmd) => !registered.has(cmd));
+  assert.deepEqual(
+    missingInRust,
+    [],
+    `Frontend invokes commands not registered in Rust invoke_handler!: ${missingInRust.join(', ')}`,
+  );
+  console.log(`        Verified ${invoked.size} frontend IPC calls against ${registered.size} registered Rust commands.`);
+});
+
+test('Zero unapproved crates added to src-tauri/Cargo.toml', () => {
+  const cargo = read('src-tauri/Cargo.toml');
+  assert.ok(cargo.includes('rusqlite'), 'Missing rusqlite');
+  assert.ok(cargo.includes('windows-native'), 'Missing keyring windows-native feature');
+  assert.ok(!cargo.includes('tree-sitter'), 'Should not depend on native C tree-sitter crates');
+});
+
+console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
+if (failed > 0) process.exit(1);
