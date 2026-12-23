@@ -158,120 +158,121 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3">
-        <div className="min-w-0">
-          <h2 className="truncate font-mono text-[14px] font-semibold tracking-tight text-foreground">
-            {formatRepoSlug(analysis.owner, analysis.name)}
-          </h2>
-          <p className="truncate font-mono text-[11px] text-muted-foreground">
-            {analysis.url}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => handleExport('agents_md')}
-            disabled={exporting !== null}
-            title="Export ready-to-use AGENTS.md with Local Redaction Certificate"
-          >
-            <CodeIcon size={12} />
-            <span>{exporting === 'agents_md' ? 'Exporting…' : 'AGENTS.md'}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => handleExport('cursorrules')}
-            disabled={exporting !== null}
-            title="Export .cursorrules preset for Cursor IDE"
-          >
-            <CodeIcon size={12} />
-            <span>{exporting === 'cursorrules' ? 'Exporting…' : '.cursorrules'}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => handleExport('claude_md')}
-            disabled={exporting !== null}
-            title="Export CLAUDE.md preset for Claude Code"
-          >
-            <CodeIcon size={12} />
-            <span>{exporting === 'claude_md' ? 'Exporting…' : 'CLAUDE.md'}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => handleExport('markdown')}
-            disabled={exporting !== null}
-          >
-            <FileIcon size={12} />
-            <span>{exporting === 'markdown' ? 'Exporting…' : 'Markdown'}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => handleExport('pdf')}
-            disabled={exporting !== null}
-          >
-            <DownloadIcon size={12} />
-            <span>{exporting === 'pdf' ? 'Exporting…' : 'PDF'}</span>
-          </Button>
-          <Button size="xs" onClick={() => onOpenChatWithPrompt(promptText)}>
-            <CommentDiscussionIcon size={12} />
-            <span>Open in Copilot</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* Inline Metadata Strip */}
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-b border-border bg-muted/25 px-6 py-2 font-mono text-[11.5px] tabular-nums">
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">Language</span>
-          <span className="font-medium text-foreground">{analysis.primaryLanguage || 'Unknown'}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">Files</span>
-          <span className="font-medium text-foreground">{analysis.fileCount ?? 0}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">License</span>
-          <span className="font-medium text-foreground">
-            {blastReport?.license_spdx || (typeof analysis.license === 'string' ? analysis.license : analysis.license?.spdxId) || 'unknown'}
-          </span>
-          {(() => {
-            const spdx = blastReport?.license_spdx || (typeof analysis.license === 'string' ? analysis.license : analysis.license?.spdxId);
-            const badge = classifyLicenseBadge(spdx);
-            const riskLabel = blastReport?.license_risk || badge.risk;
-            return (
-              <Badge variant={badge.variant} className="px-1.5 py-0 font-mono text-[9.5px]">
-                {riskLabel}
-              </Badge>
-            );
-          })()}
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">Branch</span>
-          <span className="font-medium text-foreground">{analysis.branch || 'main'}</span>
-        </div>
-        {estimatedTokens > 0 && (
-          <div className="flex items-center gap-2">
-            <span className="text-muted-foreground">Context</span>
-            <span className="font-medium text-foreground">~{estimatedTokens.toLocaleString()} tok</span>
-          </div>
-        )}
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">Redacted</span>
-          <span className={secretWarnings > 0 ? 'font-medium text-amber-500' : 'font-medium text-emerald-500'}>
-            {secretWarnings}
-          </span>
-        </div>
-      </div>
-
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-6 py-5 gris-rise">
         <div className="mx-auto flex max-w-[960px] flex-col gap-4">
+          {/* Compact Repo Summary & Export Toolbar Card */}
+          <div className="flex flex-col gap-3 rounded-xl border border-border bg-card/70 px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="truncate font-mono text-[14px] font-semibold tracking-tight text-foreground">
+                  {formatRepoSlug(analysis.owner, analysis.name)}
+                </h2>
+                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  {analysis.url}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => handleExport('agents_md')}
+                  disabled={exporting !== null}
+                  title="Export ready-to-use AGENTS.md with Local Redaction Certificate"
+                >
+                  <CodeIcon size={12} />
+                  <span>{exporting === 'agents_md' ? 'Exporting…' : 'AGENTS.md'}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => handleExport('cursorrules')}
+                  disabled={exporting !== null}
+                  title="Export .cursorrules preset for Cursor IDE"
+                >
+                  <CodeIcon size={12} />
+                  <span>{exporting === 'cursorrules' ? 'Exporting…' : '.cursorrules'}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => handleExport('claude_md')}
+                  disabled={exporting !== null}
+                  title="Export CLAUDE.md preset for Claude Code"
+                >
+                  <CodeIcon size={12} />
+                  <span>{exporting === 'claude_md' ? 'Exporting…' : 'CLAUDE.md'}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => handleExport('markdown')}
+                  disabled={exporting !== null}
+                >
+                  <FileIcon size={12} />
+                  <span>{exporting === 'markdown' ? 'Exporting…' : 'Markdown'}</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => handleExport('pdf')}
+                  disabled={exporting !== null}
+                >
+                  <DownloadIcon size={12} />
+                  <span>{exporting === 'pdf' ? 'Exporting…' : 'PDF'}</span>
+                </Button>
+                <Button size="xs" onClick={() => onOpenChatWithPrompt(promptText)}>
+                  <CommentDiscussionIcon size={12} />
+                  <span>Open in Copilot</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-border/70 pt-2.5 font-mono text-[11.5px] tabular-nums">
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground">Language</span>
+                <span className="font-medium text-foreground">{analysis.primaryLanguage || 'Unknown'}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground">Files</span>
+                <span className="font-medium text-foreground">{analysis.fileCount ?? 0}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground">License</span>
+                <span className="font-medium text-foreground">
+                  {blastReport?.license_spdx || (typeof analysis.license === 'string' ? analysis.license : analysis.license?.spdxId) || 'unknown'}
+                </span>
+                {(() => {
+                  const spdx = blastReport?.license_spdx || (typeof analysis.license === 'string' ? analysis.license : analysis.license?.spdxId);
+                  const badge = classifyLicenseBadge(spdx);
+                  const riskLabel = blastReport?.license_risk || badge.risk;
+                  return (
+                    <Badge variant={badge.variant} className="px-1.5 py-0 font-mono text-[9.5px]">
+                      {riskLabel}
+                    </Badge>
+                  );
+                })()}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground">Branch</span>
+                <span className="font-medium text-foreground">{analysis.branch || 'main'}</span>
+              </div>
+              {estimatedTokens > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-muted-foreground">Context</span>
+                  <span className="font-medium text-foreground">~{estimatedTokens.toLocaleString()} tok</span>
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground">Redacted</span>
+                <span className={secretWarnings > 0 ? 'font-medium text-amber-500' : 'font-medium text-emerald-500'}>
+                  {secretWarnings}
+                </span>
+              </div>
+            </div>
+          </div>
+
           {exportStatus && (
             <Alert variant="success">
               <AlertDescription className="truncate font-mono text-[11.5px]">{exportStatus}</AlertDescription>
