@@ -111,16 +111,17 @@ export const FloatingNav: React.FC<FloatingNavProps> = ({
           <span>{label}</span>
 
           {showAnalyzeOrb && (
-            <Badge
-              variant={isActive ? 'outline' : 'secondary'}
+            <span
               className={cn(
-                'ml-0.5 px-1.5 py-0 font-mono text-[9.5px] tabular-nums',
-                isActive && 'border-background/30 text-background',
+                'ml-0.5 inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] leading-none tabular-nums',
+                isActive
+                  ? 'border-background/30 bg-background/15 text-background'
+                  : 'border-border bg-secondary text-secondary-foreground',
               )}
             >
               {String(backgroundJob.phaseIndex + 1).padStart(2, '0')}/
               {String(backgroundJob.totalPhases).padStart(2, '0')}
-            </Badge>
+            </span>
           )}
 
           {showInsightsReady && (
