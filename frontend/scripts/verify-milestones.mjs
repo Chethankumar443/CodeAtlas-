@@ -223,5 +223,49 @@ test('Zero unapproved crates added to src-tauri/Cargo.toml', () => {
   assert.ok(!cargo.includes('tree-sitter'), 'Should not depend on native C tree-sitter crates');
 });
 
+// ---------------------------------------------------------------------------
+// Release Matrix, Copilot Chat History, Composer UX & README Coverage
+// ---------------------------------------------------------------------------
+console.log('\n[Items 1-5] Cross-Platform Release, Chat History, UX & Install Docs');
+
+test('Item 1: .github/workflows/release.yml defines Windows, macOS, and Linux matrix with single publish job', () => {
+  const wf = read('.github/workflows/release.yml');
+  assert.ok(wf.includes('windows-latest'), 'Missing windows-latest runner');
+  assert.ok(wf.includes('macos-latest'), 'Missing macos-latest runner');
+  assert.ok(wf.includes('ubuntu-22.04'), 'Missing ubuntu-22.04 runner');
+  assert.ok(wf.includes('publish:'), 'Missing publish job');
+  assert.ok(wf.includes('softprops/action-gh-release@v2'), 'Missing gh-release publish step');
+});
+
+test('Item 2: SQLite chat_threads & chat_messages tables, Rust commands, and slide-out Recent chats drawer', () => {
+  const db = read('src-tauri/src/database.rs');
+  assert.match(db, /CREATE TABLE IF NOT EXISTS chat_threads/);
+  assert.match(db, /CREATE TABLE IF NOT EXISTS chat_messages/);
+  const api = read('frontend/src/lib/api.ts');
+  for (const m of ['listChatThreads', 'getChatMessages', 'createChatThread', 'appendChatMessage', 'deleteChatThread']) {
+    assert.ok(api.includes(m), `Missing ApiService.${m}`);
+  }
+  const copilot = read('frontend/src/components/sections/ChatCopilot.tsx');
+  assert.ok(copilot.includes('Recent chats'), 'Missing Recent chats drawer heading');
+  assert.ok(copilot.includes('side="left"'), 'Missing left slide-out Sheet for Recent chats');
+});
+
+test('Item 3 & 4: Composer always clears on submit and transcript uses directional Framer Motion turns', () => {
+  const copilot = read('frontend/src/components/sections/ChatCopilot.tsx');
+  assert.ok(!copilot.includes('if (!text) setComposerValue([]);'), 'Composer clear guard must be removed');
+  assert.ok(copilot.includes('setComposerValue([]);'), 'Composer must always clear on submit');
+  assert.ok(copilot.includes("from 'framer-motion'"), 'Missing framer-motion import');
+  assert.ok(copilot.includes('AnimatePresence'), 'Missing AnimatePresence handoff');
+  assert.ok(copilot.includes('isUser ? 16 : -10'), 'Missing directional horizontal enter offsets');
+});
+
+test('Item 5: README.md documents Windows PowerShell, macOS, Linux, and npm wrapper status', () => {
+  const readme = read('README.md');
+  assert.ok(readme.includes('### Windows (PowerShell)'), 'Missing Windows PowerShell install section');
+  assert.ok(readme.includes('### macOS'), 'Missing macOS install section');
+  assert.ok(readme.includes('### Linux (AppImage or `.deb`)'), 'Missing Linux install section');
+  assert.ok(readme.includes('### npm (Wrapper Status) & Build from Source'), 'Missing npm wrapper status section');
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

@@ -52,26 +52,58 @@ Export ready-to-commit `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, or of
 
 ---
 
-## Quick Start
+## Installation
 
-### Option 1 — Download the Windows Binary (Recommended)
+### Windows (PowerShell)
 
-1. Download `git-reverse-desktop.exe` from the **Releases** tab (`v2.0.0`).
-2. Launch **CodeAtlas**—local folder scanning, SQLite graph indexing, Tier 0 Copilot queries, Blast Radius auditing, and all 5 export formats work immediately with **no API key**.
-3. *(Optional)* Open **Settings** and paste an OpenRouter, Groq, Gemini, OpenAI, or local Ollama key to unlock Tier 1/2 Copilot streaming and AI Blueprints.
+Download and launch the latest `v2.0.0` release binary with the GitHub CLI (or grab `git-reverse-desktop.exe` / the `.msi` installer from the **Releases** tab):
 
-### Option 2 — Build from Source
+```powershell
+gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "git-reverse-desktop.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
+Start-Process "$env:LOCALAPPDATA\CodeAtlas\git-reverse-desktop.exe"
+```
 
-**Prerequisites:** Node.js 22+, Rust toolchain (`rustup`), and Windows WebView2 runtime.
+### macOS
+
+Download the `.dmg` asset produced by the cross-platform release workflow, drag **CodeAtlas** into `/Applications`, and clear Gatekeeper quarantine if the build is unsigned:
+
+```bash
+gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "*.dmg" --dir ~/Downloads
+open ~/Downloads/*.dmg
+# If macOS blocks an unsigned community build:
+xattr -dr com.apple.quarantine /Applications/CodeAtlas.app
+```
+
+### Linux (AppImage or `.deb`)
+
+Download either the portable **AppImage** or the Debian/Ubuntu **`.deb`** package from the release assets:
+
+```bash
+# Portable AppImage
+gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "*.AppImage" --dir ~/.local/bin
+chmod +x ~/.local/bin/*.AppImage
+~/.local/bin/*.AppImage
+
+# Debian / Ubuntu (.deb)
+gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "*.deb" --dir /tmp
+sudo dpkg -i /tmp/*.deb
+```
+
+### npm (Wrapper Status) & Build from Source
+
+CodeAtlas ships as a native Rust + Tauri v2 desktop binary rather than a pure Node.js package. A thin npm launcher wrapper (`npm install -g codeatlas`) is **not yet published** on the npm registry. Until that wrapper is published, build locally with npm + Tauri:
+
+**Prerequisites:** Node.js 22+, Rust toolchain (`rustup`), and platform WebView dependencies (WebView2 on Windows, Xcode CLT on macOS, or `libwebkit2gtk-4.1-dev` on Ubuntu/Debian).
 
 ```powershell
 gh repo clone Chethankumar443/codeatlas
 cd codeatlas
 npm --prefix frontend install
+npm --prefix frontend run build
 .\frontend\node_modules\.bin\tauri.cmd build --no-bundle
 ```
 
-The standalone native executable is written to:
+The standalone native Windows executable is written to:
 ```text
 src-tauri\target\release\git-reverse-desktop.exe
 ```
