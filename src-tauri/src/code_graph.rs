@@ -403,6 +403,23 @@ pub fn get_graph_summary(session_id: i64) -> Result<GraphSummary, String> {
     })
 }
 
+pub fn list_indexed_files(session_id: i64) -> Result<Vec<String>, String> {
+    let conn = open_db()?;
+    let mut stmt = conn
+        .prepare("SELECT file_path FROM graph_files WHERE session_id = ?1 ORDER BY file_path ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![session_id], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for row in rows {
+        if let Ok(path) = row {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
 fn extract_query_terms(question: &str) -> Vec<String> {
     let stop: HashSet<&str> = [
         "what", "where", "when", "which", "does", "this", "that", "with", "from", "into", "about",
