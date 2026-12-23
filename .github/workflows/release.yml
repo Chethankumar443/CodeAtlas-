@@ -4,28 +4,106 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  build-windows:
-    name: Build Windows Installer (Tauri v2)
-    runs-on: windows-latest
-    permissions:
-      contents: write
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows
+            os: windows-latest
+            bundles: msi
+            artifact_name: codeatlas-windows
+            upload_paths: |
+              src-tauri/target/release/bundle/msi/*.msi
+              src-tauri/target/release/git-reverse-desktop.exe
+          - label: macOS
+            os: macos-latest
+            bundles: dmg
+            artifact_name: codeatlas-macos
+            upload_paths: |
+              src-tauri/target/release/bundle/dmg/*.dmg
+          - label: Linux
+            os: ubuntu-22.04
+            bundles: appimage,deb
+            artifact_name: codeatlas-linux
+            upload_paths: |
+              src-tauri/target/release/bundle/appimage/*.AppImage
+              src-tauri/target/release/bundle/deb/*.deb
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - run: npm --prefix frontend ci
-      - run: npm --prefix frontend run build
-      - run: npx --prefix frontend tauri build --bundles msi
-      - uses: softprops/action-gh-release@v2
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Build frontend
+        run: npm --prefix frontend run build
+
+      - name: Build Tauri desktop binary and installer
+        run: npx --prefix frontend tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
         with:
-          files: |
-            src-tauri/target/release/bundle/msi/*.msi
-            src-tauri/target/release/git-reverse-desktop.exe
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.upload_paths }}
+          if-no-files-found: warn
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -la dist-artifacts
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-artifacts/*
+          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
