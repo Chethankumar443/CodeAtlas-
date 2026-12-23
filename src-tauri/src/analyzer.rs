@@ -188,7 +188,7 @@ pub async fn download_and_analyze(
     let repo_name = format!("{}/{}", owner, repo);
 
     let client = reqwest::Client::builder()
-        .user_agent("GRIS-Rust-Desktop/2.0")
+        .user_agent("CodeAtlas/2.1")
         .build()
         .map_err(|e| e.to_string())?;
 
