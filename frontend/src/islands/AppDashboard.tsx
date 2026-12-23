@@ -3,7 +3,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type { OrbState } from 'thinking-orbs';
 import { createCloudlet, type ReactCloudletController } from '@cloudlet/toast';
 import { Topbar } from '../components/layout/Topbar';
-import { Sidebar, type SidebarBackgroundJob } from '../components/layout/Sidebar';
+import { type SidebarBackgroundJob } from '../components/layout/Sidebar';
+import { FloatingNav } from '../components/layout/FloatingNav';
 import { Toaster } from '@/components/ui/toaster';
 import { Onboarding, type OnboardingStep } from '@/components/ui/onboarding/onboarding';
 import {
@@ -398,7 +399,7 @@ export default function AppDashboard() {
   };
 
   return (
-    <div className="grid h-[100dvh] grid-rows-[40px_1fr] grid-cols-[220px_1fr] overflow-hidden bg-background text-foreground">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
       <Topbar
         activeTab={activeTab}
         repoName={
@@ -412,14 +413,14 @@ export default function AppDashboard() {
         }
         theme={theme}
         onToggleTheme={toggleTheme}
+        onOpenSettings={() => setActiveTab('settings')}
+        onOpenInsights={() => setActiveTab('insights')}
       />
 
-      <Sidebar
+      <FloatingNav
         activeTab={activeTab}
         setActiveTab={(tab) => setActiveTab(tab as ActiveTab)}
-        currentAnalysis={currentAnalysis}
         backgroundJob={backgroundJob}
-        onOpenSettings={() => setActiveTab('settings')}
       />
 
       <main className="flex flex-1 flex-col overflow-hidden bg-background">
