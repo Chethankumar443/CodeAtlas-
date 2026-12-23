@@ -340,7 +340,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
       timestamp: new Date().toISOString(),
     };
     setMessages([...priorHistory, userMsg]);
-    if (!text) setComposerValue([]);
+    setComposerValue([]);
     setLoading(true);
     setLastError(false);
     streamingRef.current = '';
