@@ -2621,7 +2621,7 @@ fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-fn help_detail(cmd: &str) -> (&'static str, &'static str, &'static str) {
+fn help_detail(cmd: &'static str) -> (&'static str, &'static str, &'static str) {
     match cmd {
         "/copilot" => (
             "Core & Copilot",
