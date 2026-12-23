@@ -51,7 +51,14 @@ pub struct ChatMessageRecord {
 }
 
 pub fn db_path() -> PathBuf {
-    config_dir().join("git_reverse.db")
+    let target = config_dir().join("codeatlas.db");
+    if !target.exists() {
+        let legacy = crate::config::legacy_config_dir().join("git_reverse.db");
+        if legacy.exists() {
+            let _ = std::fs::copy(&legacy, &target);
+        }
+    }
+    target
 }
 
 pub fn open_db() -> Result<Connection, String> {

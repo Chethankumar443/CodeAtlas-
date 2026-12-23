@@ -634,7 +634,7 @@ export class ApiService {
   }
 
   /**
-   * Stream chat message to Codebase Copilot (emits gris:chat-chunk window events)
+   * Stream chat message to Codebase Copilot (emits codeatlas:chat-chunk window events)
    */
   static async streamChatMessage(
     message: string,

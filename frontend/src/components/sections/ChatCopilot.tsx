@@ -263,11 +263,11 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
         setActiveRouteMeta(meta);
       }
     };
-    window.addEventListener('gris:chat-chunk', onChunk);
-    window.addEventListener('gris:chat-meta', onMeta);
+    window.addEventListener('codeatlas:chat-chunk', onChunk);
+    window.addEventListener('codeatlas:chat-meta', onMeta);
     return () => {
-      window.removeEventListener('gris:chat-chunk', onChunk);
-      window.removeEventListener('gris:chat-meta', onMeta);
+      window.removeEventListener('codeatlas:chat-chunk', onChunk);
+      window.removeEventListener('codeatlas:chat-meta', onMeta);
     };
   }, []);
 

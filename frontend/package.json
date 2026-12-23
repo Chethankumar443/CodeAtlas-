@@ -1,7 +1,7 @@
 {
-  "name": "gris-desktop-ui",
+  "name": "codeatlas-desktop-ui",
   "type": "module",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "scripts": {
     "dev": "vite --port 3000",
     "build": "tsc --noEmit && vite build",

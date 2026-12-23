@@ -1,12 +1,12 @@
-mod analyzer;
-mod code_graph;
-mod config;
-mod database;
-mod diff_audit;
-mod export;
-mod llm;
+pub mod analyzer;
+pub mod code_graph;
+pub mod config;
+pub mod database;
+pub mod diff_audit;
+pub mod export;
+pub mod llm;
 pub mod mcp;
-mod secrets;
+pub mod secrets;
 
 use config::{
     config_dir, get_api_key, get_github_token, load_config, provider_base_url, save_config,
@@ -32,7 +32,7 @@ fn chat_cancel_flag() -> Arc<AtomicBool> {
 fn log_file_path() -> std::path::PathBuf {
     let dir = config_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
-    dir.join("gris.log")
+    dir.join("codeatlas.log")
 }
 
 fn append_log_line(level: &str, message: &str) {
@@ -366,19 +366,19 @@ async fn cmd_analyze_repo(
     );
 
     let summary = if is_local_dir {
-        let _ = app.emit("gris://progress", "Scanning local folder (respecting .gitignore)…");
+        let _ = app.emit("codeatlas://progress", "Scanning local folder (respecting .gitignore)…");
         let dir_owned = trimmed.clone();
         tokio::task::spawn_blocking(move || analyzer::analyze_local_directory(&dir_owned, budget))
             .await
             .map_err(|e| e.to_string())??
     } else {
-        let _ = app.emit("gris://progress", "Downloading & scanning repository archive…");
+        let _ = app.emit("codeatlas://progress", "Downloading & scanning repository archive…");
         let gh_token = get_github_token();
         analyzer::download_and_analyze(&trimmed, gh_token.as_deref(), budget).await?
     };
 
     let _ = app.emit(
-        "gris://progress",
+        "codeatlas://progress",
         format!(
             "Scanned {} files ({} secrets redacted, ~{} tokens). Synthesizing…",
             summary.file_count, summary.secret_warnings, summary.estimated_tokens
@@ -641,14 +641,14 @@ async fn cmd_chat_stream(
             "matched_symbols": r.matched_symbols,
         })) {
             let _ = window.eval(&format!(
-                "window.dispatchEvent(new CustomEvent('gris:chat-meta', {{ detail: {} }}));",
+                "window.dispatchEvent(new CustomEvent('codeatlas:chat-meta', {{ detail: {} }}));",
                 meta_json
             ));
         }
         if let Some(ref direct) = r.direct_answer {
             if let Ok(json_delta) = serde_json::to_string(direct) {
                 let _ = window.eval(&format!(
-                    "window.dispatchEvent(new CustomEvent('gris:chat-chunk', {{ detail: {} }}));",
+                    "window.dispatchEvent(new CustomEvent('codeatlas:chat-chunk', {{ detail: {} }}));",
                     json_delta
                 ));
             }
@@ -685,7 +685,7 @@ async fn cmd_chat_stream(
         move |delta| {
             if let Ok(json_delta) = serde_json::to_string(delta) {
                 let _ = win_chunk.eval(&format!(
-                    "window.dispatchEvent(new CustomEvent('gris:chat-chunk', {{ detail: {} }}));",
+                    "window.dispatchEvent(new CustomEvent('codeatlas:chat-chunk', {{ detail: {} }}));",
                     json_delta
                 ));
             }
@@ -753,7 +753,7 @@ pub fn run() {
     use tauri::Manager;
     tauri::Builder::default()
         .setup(|app| {
-            append_log_line("INFO", &format!("GRIS v{} started", env!("CARGO_PKG_VERSION")));
+            append_log_line("INFO", &format!("CodeAtlas v{} started", env!("CARGO_PKG_VERSION")));
             if let Some(win) = app.get_webview_window("main") {
                 let cfg = load_config();
                 if let Some(ws) = cfg.window_state {
@@ -791,17 +791,17 @@ pub fn run() {
                     tauri::WindowEvent::DragDrop(drag_event) => match drag_event {
                         tauri::DragDropEvent::Enter { .. } => {
                             let _ = win_handle.eval(
-                                "window.dispatchEvent(new CustomEvent('gris:drag-state', { detail: true }));",
+                                "window.dispatchEvent(new CustomEvent('codeatlas:drag-state', { detail: true }));",
                             );
                         }
                         tauri::DragDropEvent::Leave => {
                             let _ = win_handle.eval(
-                                "window.dispatchEvent(new CustomEvent('gris:drag-state', { detail: false }));",
+                                "window.dispatchEvent(new CustomEvent('codeatlas:drag-state', { detail: false }));",
                             );
                         }
                         tauri::DragDropEvent::Drop { paths, .. } => {
                             let _ = win_handle.eval(
-                                "window.dispatchEvent(new CustomEvent('gris:drag-state', { detail: false }));",
+                                "window.dispatchEvent(new CustomEvent('codeatlas:drag-state', { detail: false }));",
                             );
                             if let Some(first) = paths.first() {
                                 let target = if first.is_dir() {
@@ -813,7 +813,7 @@ pub fn run() {
                                     let dir_str = dir.to_string_lossy().to_string();
                                     if let Ok(json_path) = serde_json::to_string(&dir_str) {
                                         let _ = win_handle.eval(&format!(
-                                            "window.dispatchEvent(new CustomEvent('gris:folder-dropped', {{ detail: {} }}));",
+                                            "window.dispatchEvent(new CustomEvent('codeatlas:folder-dropped', {{ detail: {} }}));",
                                             json_path
                                         ));
                                     }

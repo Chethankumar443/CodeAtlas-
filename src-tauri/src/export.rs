@@ -26,7 +26,7 @@ fn sanitize_filename(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim_matches('_');
     if trimmed.is_empty() {
-        "gris_export".to_string()
+        "codeatlas_export".to_string()
     } else {
         trimmed.to_string()
     }
@@ -42,7 +42,7 @@ fn export_dir() -> Result<PathBuf, String> {
 
 fn build_markdown(session: &SessionRecord) -> String {
     format!(
-        "# GRIS Recreation Blueprint — {repo}\n\n\
+        "# CodeAtlas Architecture Blueprint — {repo}\n\n\
          - **Repository:** {url}\n\
          - **Primary Language:** {lang}\n\
          - **Files Scanned:** {files}\n\

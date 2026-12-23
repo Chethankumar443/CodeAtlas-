@@ -59,12 +59,12 @@ test('code_graph.rs implements multi-language indexing, FTS5 search, file slicin
   assert.ok(cg.includes('Tier 2'), 'Missing Tier 2 routing label');
 });
 
-test('lib.rs emits gris:chat-meta and short-circuits Tier 0 before API key check', () => {
+test('lib.rs emits codeatlas:chat-meta and short-circuits Tier 0 before API key check', () => {
   const lib = read('src-tauri/src/lib.rs');
   const streamStart = lib.indexOf('async fn cmd_chat_stream');
   assert.ok(streamStart > 0, 'Missing cmd_chat_stream in lib.rs');
   const streamBody = lib.slice(streamStart, streamStart + 2500);
-  assert.ok(streamBody.includes('gris:chat-meta'), 'Missing gris:chat-meta event emission');
+  assert.ok(streamBody.includes('codeatlas:chat-meta'), 'Missing codeatlas:chat-meta event emission');
   const tier0Pos = streamBody.indexOf('direct_answer');
   const apiKeyErrPos = streamBody.indexOf('No API key configured');
   assert.ok(tier0Pos > 0 && apiKeyErrPos > tier0Pos, 'Tier 0 direct_answer must run before API key guard');
@@ -98,7 +98,7 @@ test('ChatCopilot.tsx & AI Elements integrate Sheet drawer, getFileSlice, Markdo
   assert.ok(copilot.includes("@/components/ai-elements/markdown-message"), 'Missing MarkdownMessage AI Element import');
   assert.ok(copilot.includes("@/components/ai-elements/code-block"), 'Missing CodeBlock AI Element import');
   assert.ok(copilot.includes('ApiService.getFileSlice'), 'Missing ApiService.getFileSlice call');
-  assert.ok(copilot.includes('gris:chat-meta'), 'Missing gris:chat-meta listener');
+  assert.ok(copilot.includes('codeatlas:chat-meta'), 'Missing codeatlas:chat-meta listener');
   assert.ok(copilot.includes('predictQueryRoute'), 'Missing live pre-send token meter');
   assert.ok(md.includes('parseCitations'), 'Missing citation parser integration in MarkdownMessage');
   assert.ok(cb.includes('tokenizeLine'), 'Missing syntax highlighter in CodeBlock');
@@ -144,7 +144,7 @@ test('SettingsPage.tsx provides Local MCP Server card with 1-click Copy MCP Conf
   const settings = read('frontend/src/components/sections/SettingsPage.tsx');
   assert.ok(settings.includes('Local MCP Server'), 'Missing Local MCP Server heading');
   assert.ok(settings.includes('Copy MCP Config'), 'Missing Copy MCP Config button');
-  assert.ok(settings.includes("'--mcp'"), 'Missing --mcp argument in MCP config snippet');
+  assert.ok(settings.includes("'mcp'"), 'Missing mcp argument in MCP config snippet');
 });
 
 // ---------------------------------------------------------------------------

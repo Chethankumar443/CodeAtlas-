@@ -1,7 +1,7 @@
 {
-  "productName": "GRIS",
-  "version": "2.0.0",
-  "identifier": "com.chethankumar.gris",
+  "productName": "CodeAtlas",
+  "version": "2.1.0",
+  "identifier": "com.chethankumar.codeatlas",
   "build": {
     "beforeDevCommand": "npm --prefix frontend run dev",
     "beforeBuildCommand": "npm --prefix frontend run build",
@@ -10,7 +10,7 @@
   "app": {
     "windows": [
       {
-        "title": "GRIS — Git Reverse Intelligence System",
+        "title": "CodeAtlas",
         "width": 1360,
         "height": 860,
         "minWidth": 960,
