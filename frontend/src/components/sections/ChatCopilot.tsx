@@ -1,8 +1,8 @@
 'use client';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowUpIcon,
-  SyncIcon,
   ArrowUpRightIcon,
   RepoIcon,
   ChevronDownIcon,
@@ -483,26 +483,36 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
               </div>
             </div>
           ) : (
-            <div className="flex flex-col">
-              {messages.map((msg, idx) => {
+            <div className="flex flex-col gap-5 py-2">
+              {messages.map((msg) => {
                 const isUser = msg.role === 'user';
                 return (
-                  <React.Fragment key={msg.id}>
-                    <div className="py-4 gris-rise">
-                      <div className="mb-2 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
-                          {!isUser && <AgentStudioAvatar state="idle" size="sm" />}
-                          <span>{isUser ? 'You' : 'CodeAtlas Agent'}</span>
-                          {!isUser && msg.routeMeta && (
-                            <Badge
-                              variant={msg.routeMeta.tier === 0 ? 'success' : 'secondary'}
-                              className="font-mono text-[10px] normal-case tracking-normal px-1.5 py-0"
-                            >
-                              {msg.routeMeta.tier_label}
-                            </Badge>
-                          )}
-                        </div>
-                        {!isUser && (
+                  <motion.div
+                    key={msg.id}
+                    initial={{ opacity: 0, x: isUser ? 16 : -10, y: isUser ? 8 : 6 }}
+                    animate={{ opacity: 1, x: 0, y: 0 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.7 }}
+                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                  >
+                    {isUser ? (
+                      <div className="max-w-[78%] rounded-2xl rounded-br-sm border border-border bg-muted/75 px-4 py-2.5 text-[13px] font-medium leading-[1.6] whitespace-pre-wrap text-foreground shadow-sm">
+                        {msg.content}
+                      </div>
+                    ) : (
+                      <div className="w-full max-w-[94%]">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                            <AgentStudioAvatar state="idle" size="sm" />
+                            <span>CodeAtlas Agent</span>
+                            {msg.routeMeta && (
+                              <Badge
+                                variant={msg.routeMeta.tier === 0 ? 'success' : 'secondary'}
+                                className="font-mono text-[10px] normal-case tracking-normal px-1.5 py-0"
+                              >
+                                {msg.routeMeta.tier_label}
+                              </Badge>
+                            )}
+                          </div>
                           <button
                             type="button"
                             onClick={() => handleCopyMessage(msg.id, msg.content)}
@@ -521,32 +531,31 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                               </>
                             )}
                           </button>
-                        )}
-                      </div>
-                      {isUser ? (
-                        <div className="text-[13px] font-medium leading-[1.65] whitespace-pre-wrap text-foreground">
-                          {msg.content}
                         </div>
-                      ) : (
                         <div className="pl-8">
                           <MarkdownMessage
                             content={msg.content}
                             onOpenCitation={openCitationPreview}
                           />
                         </div>
-                      )}
-                    </div>
-                    {idx < messages.length - 1 && <Separator />}
-                  </React.Fragment>
+                      </div>
+                    )}
+                  </motion.div>
                 );
               })}
 
-              {loading && (
-                <>
-                  <Separator />
-                  <div className="py-4">
+              <AnimatePresence mode="wait">
+                {loading && (
+                  <motion.div
+                    key={streamingText ? 'streaming-reply' : 'thinking-state'}
+                    initial={{ opacity: 0, x: -10, y: 6 }}
+                    animate={{ opacity: 1, x: 0, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ type: 'spring', stiffness: 400, damping: 32, mass: 0.7 }}
+                    className="w-full max-w-[94%] pt-1"
+                  >
                     {streamingText ? (
-                      <div className="gris-rise">
+                      <div>
                         <div className="mb-2 flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
                           <AgentStudioAvatar state="streaming" size="sm" />
                           <span>CodeAtlas Agent · streaming</span>
@@ -575,9 +584,9 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                         steps={copilotSteps}
                       />
                     )}
-                  </div>
-                </>
-              )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           )}
           <div ref={bottomRef} />
