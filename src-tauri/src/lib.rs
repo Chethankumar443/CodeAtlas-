@@ -7,6 +7,7 @@ pub mod export;
 pub mod llm;
 pub mod mcp;
 pub mod secrets;
+pub mod updater;
 
 use config::{
     config_dir, get_api_key, get_github_token, load_config, provider_base_url, save_config,
@@ -744,6 +745,16 @@ fn cmd_delete_chat_thread(thread_id: i64) -> Result<(), String> {
     delete_chat_thread(thread_id)
 }
 
+#[tauri::command]
+async fn cmd_check_for_update() -> Result<updater::UpdateInfo, String> {
+    updater::check_for_update().await
+}
+
+#[tauri::command]
+async fn cmd_install_update(download_url: String, asset_name: String) -> Result<String, String> {
+    updater::download_and_install_update(&download_url, &asset_name).await
+}
+
 pub fn run_mcp_server() {
     mcp::run_stdio_mcp_server();
 }
@@ -857,7 +868,9 @@ pub fn run() {
             cmd_create_chat_thread,
             cmd_append_chat_message,
             cmd_delete_chat_thread,
+            cmd_check_for_update,
+            cmd_install_update,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running GRIS Tauri desktop application");
+        .expect("error while running CodeAtlas Tauri desktop application");
 }

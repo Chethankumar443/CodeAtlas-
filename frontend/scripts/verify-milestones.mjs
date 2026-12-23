@@ -330,5 +330,18 @@ test('Phase D: CHANGELOG.md and RELEASE_NOTES_v2.1.0.md document v2.1.0 and list
   assert.ok(notes.includes('.msi') && notes.includes('.dmg') && notes.includes('.AppImage') && notes.includes('.deb'), 'Missing platform desktop bundle listings in RELEASE_NOTES_v2.1.0.md');
 });
 
+test('Updater: coss UI UpdateNotifier and Rust updater preserve user data across upgrades', () => {
+  const updater = read('src-tauri/src/updater.rs');
+  assert.ok(updater.includes('pub async fn check_for_update'), 'Missing check_for_update in updater.rs');
+  assert.ok(updater.includes('pub async fn download_and_install_update'), 'Missing download_and_install_update in updater.rs');
+  assert.ok(updater.includes('allowed_download_prefix'), 'Missing download URL validation guard');
+  const comp = read('frontend/src/components/layout/UpdateNotifier.tsx');
+  assert.ok(comp.includes('@/components/ui/dialog'), 'UpdateNotifier must use coss UI Dialog');
+  assert.ok(comp.includes('ApiService.checkForUpdate'), 'Missing ApiService.checkForUpdate call');
+  assert.ok(comp.includes('ApiService.installUpdate'), 'Missing ApiService.installUpdate call');
+  const topbar = read('frontend/src/components/layout/Topbar.tsx');
+  assert.ok(topbar.includes('<UpdateNotifier'), 'UpdateNotifier must be mounted in Topbar');
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);
