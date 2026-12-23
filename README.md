@@ -4,16 +4,17 @@
 
 ### Understand any codebase locally. Spend zero tokens on structure.
 
-A local-first desktop workbench for indexing GitHub repositories and local folders into a native SQLite Code Graph, scrubbing secrets offline, auditing git blast radius and license risk, and exposing your repository graph to Cursor, Claude Desktop, and Windsurf over MCP.
+A local-first desktop workbench and standalone CLI (`codeatlas`) for indexing GitHub repositories and local folders into a native SQLite Code Graph, scrubbing 15 secret classes offline, auditing git blast radius and license risk, and exposing your repository graph to Cursor, Claude Desktop, and Windsurf over MCP.
 
-**`v2.0.0` · MIT License · Native Rust + Tauri v2 · Local Stdio MCP · Zero Telemetry**
+**`v2.1.0` · MIT License · Native Rust + Tauri v2 · Desktop + CLI · Local Stdio MCP · Zero Telemetry**
 
 </div>
 
 | Metric | Guarantee |
 | :--- | :--- |
 | **0 tokens** | Tier 0 structural queries answered directly from local SQLite FTS5—no API key required |
-| **5 MCP tools** | Read-only JSON-RPC 2.0 stdio server (`--mcp`) for Cursor, Claude Desktop, and Windsurf |
+| **Desktop + CLI** | Paired `codeatlas-desktop` GUI and standalone `codeatlas` CLI sharing one local SQLite Code Graph |
+| **5 MCP tools** | Read-only JSON-RPC 2.0 stdio server (`codeatlas mcp`) for Cursor, Claude Desktop, and Windsurf |
 | **15 redaction rules** | Local credential & private-key scrubbing before any context leaves your machine |
 | **5 export formats** | `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, `Markdown`, and offline `PDF` with Redaction Certificate |
 
@@ -23,32 +24,18 @@ A local-first desktop workbench for indexing GitHub repositories and local folde
 
 Most AI coding tools dump entire repositories into a prompt on every turn—burning context windows, leaking secrets, and hallucinating file paths.
 
-CodeAtlas builds a **persistent local SQLite Code Graph** on your machine once, strips credentials offline before anything touches an LLM, and routes every Copilot question through the cheapest accurate tier.
+CodeAtlas builds a **persistent local SQLite Code Graph** on your machine once, strips credentials offline before anything touches an LLM, and lets you query the exact same index from **CodeAtlas Desktop**, the **`codeatlas` CLI**, or your IDE over **MCP**.
 
 ### How it works in three steps
 
 **01 · Index once locally**
-Paste a GitHub URL or drop a local repository folder. The embedded Rust engine scans files, runs 15 local secret-redaction rules, detects SPDX licenses and dependency manifests, and indexes functions, structs, classes, interfaces, and import edges into SQLite (`graph_files`, `graph_symbols`, `graph_symbols_fts`, `graph_edges`).
+Paste a GitHub URL or drop a local folder in the Desktop app—or run `codeatlas analyze .` in your terminal. The embedded Rust engine scans files, runs 15 local secret-redaction rules, detects SPDX licenses and dependency manifests, and indexes functions, structs, classes, interfaces, and import edges into SQLite (`codeatlas.db`).
 
 **02 · Query and slice surgically**
-Ask CodeAtlas Copilot—or connect your external IDE via `--mcp`. Structural questions (`"List symbols in this repository"`, `"Who imports config.rs?"`) execute locally at **Tier 0 (0 tokens)**. Targeted questions pull surgical **Tier 1** file slices with clickable `file:line` citations that open a syntax-highlighted code drawer. Broad architectural synthesis uses **Tier 2**.
+Ask CodeAtlas Copilot (with persisted local chat threads), run `codeatlas search` / `codeatlas slice` in your terminal, or connect Cursor/Claude/Windsurf via `codeatlas mcp`. Structural queries run locally at **Tier 0 (0 tokens)**.
 
 **03 · Export and audit offline**
-Export ready-to-commit `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, or offline PDF specs—each stamped with a **CodeAtlas Local Redaction Certificate**. Inspect local git working-tree or last-commit changes in the **Blast Radius & Risk** tab to see every impacted downstream module and catch credentials before pushing.
-
----
-
-## Core Capabilities
-
-| Capability | What it does | Runs offline? |
-| :--- | :--- | :---: |
-| **Local SQLite Code Graph** | Multi-language symbol & import-edge indexer (Rust, TS/JS, Python, Go) backed by SQLite WAL + FTS5. | Yes |
-| **3-Tier Query Router** | Routes Copilot prompts across `Tier 0` (0-token local graph), `Tier 1` (micro-slice), and `Tier 2` (full blueprint) with a live Pre-Send Token Meter. | Tier 0: Yes |
-| **AI Elements Copilot & Citations** | Structured Markdown, GFM tables, syntax-highlighted code blocks, and clickable `file:line` citations opening a right-side code preview drawer. | Preview: Yes |
-| **Local Stdio MCP Server (`--mcp`)** | Headless read-only JSON-RPC 2.0 server exposing `list_indexed_repos`, `search_symbols`, `get_file_slice`, `get_neighbors`, and `get_graph_summary`. | Yes |
-| **Agent Spec Exports** | Generates `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, and native Rust PDF with a **Local Redaction Certificate** header. | Yes |
-| **Blast-Radius & License Audit** | Computes offline git diff blast radius (`working_tree` → `HEAD~1..HEAD` → `graph_snapshot`), scans diffs for secrets, and classifies SPDX licenses (`Permissive`, `Copyleft`, `Unknown`). | Yes |
-| **Encrypted Credential Storage** | Stores optional LLM API keys (OpenRouter, OpenAI, Groq, Gemini, DeepSeek, xAI, Ollama) and GitHub PATs in **Windows Credential Manager** via OS Keyring. | Yes |
+Export ready-to-commit `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, or offline PDF specs—each stamped with a **CodeAtlas Local Redaction Certificate**. Run `codeatlas audit` or open **Blast Radius & Risk** to see every downstream module affected by your git diff before pushing.
 
 ---
 
@@ -56,42 +43,59 @@ Export ready-to-commit `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, or of
 
 ### Windows (PowerShell)
 
-Download and launch the latest `v2.0.0` release binary with the GitHub CLI (or grab `git-reverse-desktop.exe` / the `.msi` installer from the **Releases** tab):
+Download **CodeAtlas Desktop** and the standalone **`codeatlas` CLI** from `v2.1.0` (or grab the `.msi` installer from the **Releases** tab):
 
 ```powershell
-gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "git-reverse-desktop.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
-Start-Process "$env:LOCALAPPDATA\CodeAtlas\git-reverse-desktop.exe"
+# Desktop binary
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-desktop.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
+Start-Process "$env:LOCALAPPDATA\CodeAtlas\codeatlas-desktop.exe"
+
+# Standalone CLI (rename to codeatlas.exe and add folder to PATH)
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-windows-x64.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
+Move-Item "$env:LOCALAPPDATA\CodeAtlas\codeatlas-cli-windows-x64.exe" "$env:LOCALAPPDATA\CodeAtlas\codeatlas.exe" -Force
+& "$env:LOCALAPPDATA\CodeAtlas\codeatlas.exe" --version
 ```
 
 ### macOS
 
-Download the `.dmg` asset produced by the cross-platform release workflow, drag **CodeAtlas** into `/Applications`, and clear Gatekeeper quarantine if the build is unsigned:
+Download the `.dmg` desktop installer and the standalone `codeatlas` CLI binary:
 
 ```bash
-gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "*.dmg" --dir ~/Downloads
+# Desktop installer (.dmg)
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.dmg" --dir ~/Downloads
 open ~/Downloads/*.dmg
 # If macOS blocks an unsigned community build:
 xattr -dr com.apple.quarantine /Applications/CodeAtlas.app
+
+# Standalone CLI
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-macos-x64" --dir /usr/local/bin
+mv /usr/local/bin/codeatlas-cli-macos-x64 /usr/local/bin/codeatlas
+chmod +x /usr/local/bin/codeatlas
+codeatlas --version
 ```
 
-### Linux (AppImage or `.deb`)
-
-Download either the portable **AppImage** or the Debian/Ubuntu **`.deb`** package from the release assets:
+### Linux (AppImage, `.deb`, and CLI)
 
 ```bash
 # Portable AppImage
-gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "*.AppImage" --dir ~/.local/bin
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.AppImage" --dir ~/.local/bin
 chmod +x ~/.local/bin/*.AppImage
 ~/.local/bin/*.AppImage
 
 # Debian / Ubuntu (.deb)
-gh release download v2.0.0 --repo Chethankumar443/codeatlas --pattern "*.deb" --dir /tmp
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.deb" --dir /tmp
 sudo dpkg -i /tmp/*.deb
+
+# Standalone CLI
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-linux-x64" --dir ~/.local/bin
+mv ~/.local/bin/codeatlas-cli-linux-x64 ~/.local/bin/codeatlas
+chmod +x ~/.local/bin/codeatlas
+codeatlas --version
 ```
 
 ### npm (Wrapper Status) & Build from Source
 
-CodeAtlas ships as a native Rust + Tauri v2 desktop binary rather than a pure Node.js package. A thin npm launcher wrapper (`npm install -g codeatlas`) is **not yet published** on the npm registry. Until that wrapper is published, build locally with npm + Tauri:
+CodeAtlas ships as native Rust + Tauri v2 binaries rather than a pure Node.js package. A thin npm launcher wrapper (`npm install -g codeatlas`) is **not yet published** on the npm registry. Until then, build both Desktop and CLI locally:
 
 **Prerequisites:** Node.js 22+, Rust toolchain (`rustup`), and platform WebView dependencies (WebView2 on Windows, Xcode CLT on macOS, or `libwebkit2gtk-4.1-dev` on Ubuntu/Debian).
 
@@ -101,27 +105,44 @@ cd codeatlas
 npm --prefix frontend install
 npm --prefix frontend run build
 .\frontend\node_modules\.bin\tauri.cmd build --no-bundle
+cargo build --release --manifest-path src-tauri/Cargo.toml --bin codeatlas
 ```
 
-The standalone native Windows executable is written to:
-```text
-src-tauri\target\release\git-reverse-desktop.exe
-```
+Built Windows binaries:
+- Desktop: `src-tauri\target\release\codeatlas-desktop.exe`
+- CLI: `src-tauri\target\release\codeatlas.exe`
+
+---
+
+## CodeAtlas CLI (`codeatlas`)
+
+Every command shares the exact same local SQLite Code Graph (`codeatlas.db`) as **CodeAtlas Desktop** and supports `--json` for scripting and AI agent pipelines:
+
+| Command | Description |
+| :--- | :--- |
+| `codeatlas analyze <path\|url> [--budget N] [--json]` | Index a local folder or GitHub repo into SQLite with 15-rule secret redaction |
+| `codeatlas repos [--query TEXT] [--json]` | List all locally indexed repositories and session IDs |
+| `codeatlas search <query> [--session ID] [--limit N] [--json]` | Instant 0-token FTS5 symbol search |
+| `codeatlas slice <file> <line> [--radius N] [--session ID] [--json]` | Print a secret-redacted, line-numbered code slice |
+| `codeatlas neighbors <file> [--session ID] [--json]` | Show incoming and outgoing import edges |
+| `codeatlas audit [--session ID] [--json]` | Offline git blast-radius, diff secret scan, and SPDX license risk report |
+| `codeatlas export <format> [--session ID] [--json]` | Export `agents_md`, `cursorrules`, `claude_md`, `markdown`, or `pdf` |
+| `codeatlas mcp` | Start the headless read-only JSON-RPC 2.0 stdio MCP server |
 
 ---
 
 ## Local MCP Server
 
-CodeAtlas doubles as a headless, read-only **Model Context Protocol (MCP)** server over `stdio`. Any repository you index in the desktop app becomes immediately queryable from Cursor, Claude Desktop, or Windsurf without re-uploading your codebase.
+Any repository indexed by **CodeAtlas Desktop** or **`codeatlas analyze`** is immediately queryable from Cursor, Claude Desktop, or Windsurf over read-only `stdio` MCP.
 
-Open **Settings → Local MCP Server** and click **Copy MCP Config**, or add this directly to your MCP client configuration:
+Open **Settings → Local MCP Server** and click **Copy MCP Config**, or add this to your MCP client configuration:
 
 ```json
 {
   "mcpServers": {
     "codeatlas": {
-      "command": "C:\\path\\to\\git-reverse-desktop.exe",
-      "args": ["--mcp"]
+      "command": "codeatlas",
+      "args": ["mcp"]
     }
   }
 }
@@ -137,43 +158,19 @@ Open **Settings → Local MCP Server** and click **Copy MCP Config**, or add thi
 
 ---
 
-## Architecture
+## Architecture & Verification
 
-CodeAtlas is built as a single native desktop binary with zero Python or Electron runtime overhead:
+CodeAtlas is a single-stack **Rust + Tauri v2 + React 19** repository with zero Python or Electron runtime overhead:
 
-- **Backend (`src-tauri/src/`):** Rust + Tauri v2, embedded SQLite (`rusqlite` WAL + FTS5), Windows Credential Manager (`keyring` `windows-native`), local secret scrubber (`secrets.rs`), deterministic symbol/import graph engine (`code_graph.rs`), headless stdio MCP server (`mcp.rs`), offline git blast-radius & SPDX risk auditor (`diff_audit.rs`), and zero-dependency native PDF/Markdown/Agent exporter (`export.rs`).
-- **Frontend (`frontend/src/`):** React 19 + TypeScript + Vite + Tailwind CSS v4, official coss UI (`@base-ui/react`) primitives, Framer Motion floating glassmorphism navigation, copy-in AI Elements (`MarkdownMessage` + syntax-highlighted `CodeBlock`), Primer Octicons, and `thinking-orbs`.
-
-### Automated Verification
+- **Core Library & Binaries (`src-tauri/src/`):** Shared `codeatlas_lib` powering both `codeatlas-desktop` (Tauri v2 GUI) and `codeatlas` (standalone CLI), with embedded SQLite (`rusqlite` WAL + FTS5), OS Keyring credential storage, 15-rule local secret scrubber, deterministic symbol/import graph engine, stdio MCP server, offline git blast-radius auditor, and native PDF/Markdown/Agent exporter.
+- **Desktop UI (`frontend/src/`):** React 19 + TypeScript + Vite + Tailwind CSS v4, coss UI (`@base-ui/react`), Framer Motion floating glassmorphism navigation and directional Copilot turn animations, persisted Copilot chat threads, AI Elements (`MarkdownMessage` + syntax-highlighted `CodeBlock`), Primer Octicons, and `thinking-orbs`.
 
 ```powershell
 npm --prefix frontend run build
 node frontend/scripts/verify-milestones.mjs
 ```
 
----
-
-## What CodeAtlas Will Not Do
-
-Trust comes from clear boundaries, not inflated promises:
-
-- **No telemetry or cloud sync:** Your SQLite index, blueprints, and source caches stay strictly on your local disk.
-- **No silent secret uploads:** Every indexed file and git diff passes through 15 local redaction rules before entering SQLite or any LLM prompt.
-- **No remote write access via MCP:** The `--mcp` server is strictly read-only over local `stdio`—it cannot modify files, run shell commands, or push commits.
-- **No fabricated citations:** Clickable `file:line` citations resolve directly against your local SQLite file cache; if a file is not indexed, the preview drawer tells you plainly.
-
----
-
-## FAQ
-
-**Does CodeAtlas require an API key or subscription?**
-No. Local folder/GitHub scanning, secret redaction, SQLite Code Graph indexing, Tier 0 symbol queries, Blast-Radius diff analysis, MCP server access, and all 5 export formats work 100% free offline. An LLM key is only needed for Tier 1/2 Copilot synthesis and AI-generated blueprints.
-
-**Why did a previously indexed repository fall back to Tier 2?**
-Sessions indexed before the SQLite Code Graph was added do not have `graph_symbols` populated yet. Re-analyze the repository once to populate the local graph and unlock instant Tier 0 queries and clickable `file:line` previews.
-
-**Where are my API keys stored?**
-Encrypted inside Windows Credential Manager via the native OS keyring—never written in plaintext to config files or SQLite.
+See [CHANGELOG.md](./CHANGELOG.md) for full release history.
 
 ---
 

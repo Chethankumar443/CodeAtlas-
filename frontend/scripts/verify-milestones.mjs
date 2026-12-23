@@ -228,11 +228,15 @@ test('Zero unapproved crates added to src-tauri/Cargo.toml', () => {
 // ---------------------------------------------------------------------------
 console.log('\n[Items 1-5] Cross-Platform Release, Chat History, UX & Install Docs');
 
-test('Item 1: .github/workflows/release.yml defines Windows, macOS, and Linux matrix with single publish job', () => {
+test('Item 1: .github/workflows/release.yml defines Windows, macOS, and Linux matrix building Desktop + CLI with single publish job', () => {
   const wf = read('.github/workflows/release.yml');
   assert.ok(wf.includes('windows-latest'), 'Missing windows-latest runner');
   assert.ok(wf.includes('macos-15-intel'), 'Missing macos-15-intel runner');
   assert.ok(wf.includes('ubuntu-22.04'), 'Missing ubuntu-22.04 runner');
+  assert.ok(wf.includes('--bin codeatlas'), 'Release workflow must build standalone codeatlas CLI');
+  assert.ok(wf.includes('codeatlas-cli-windows-x64.exe'), 'Missing Windows CLI release asset');
+  assert.ok(wf.includes('codeatlas-cli-macos-x64'), 'Missing macOS CLI release asset');
+  assert.ok(wf.includes('codeatlas-cli-linux-x64'), 'Missing Linux CLI release asset');
   assert.ok(wf.includes('publish:'), 'Missing publish job');
   assert.ok(wf.includes('always() && !cancelled()'), 'Publish job should not skip succeeded artifacts');
   assert.ok(wf.includes('softprops/action-gh-release@v2'), 'Missing gh-release publish step');
@@ -260,12 +264,60 @@ test('Item 3 & 4: Composer always clears on submit and transcript uses direction
   assert.ok(copilot.includes('isUser ? 16 : -10'), 'Missing directional horizontal enter offsets');
 });
 
-test('Item 5: README.md documents Windows PowerShell, macOS, Linux, and npm wrapper status', () => {
+test('Item 5: README.md documents Windows PowerShell, macOS, Linux, CLI, and npm wrapper status', () => {
   const readme = read('README.md');
   assert.ok(readme.includes('### Windows (PowerShell)'), 'Missing Windows PowerShell install section');
   assert.ok(readme.includes('### macOS'), 'Missing macOS install section');
-  assert.ok(readme.includes('### Linux (AppImage or `.deb`)'), 'Missing Linux install section');
+  assert.ok(readme.includes('### Linux (AppImage, `.deb`, and CLI)'), 'Missing Linux install section');
   assert.ok(readme.includes('### npm (Wrapper Status) & Build from Source'), 'Missing npm wrapper status section');
+  assert.ok(readme.includes('## CodeAtlas CLI (`codeatlas`)'), 'Missing CodeAtlas CLI documentation');
+});
+
+// ---------------------------------------------------------------------------
+// Phase 0, A, B, C: Light-Theme Nav Fix, Full CodeAtlas Rebrand & CLI
+// ---------------------------------------------------------------------------
+console.log('\n[v2.1.0 Gate] Rebrand Hygiene, Light-Theme Fix & Standalone CLI');
+
+test('Phase 0: FloatingNav active progress badge uses translucent inverted background for light-theme contrast', () => {
+  const nav = read('frontend/src/components/layout/FloatingNav.tsx');
+  assert.ok(nav.includes('bg-background/15'), 'Missing translucent inverted active badge background');
+});
+
+test('Phase A: Core manifests and active configs are fully rebranded to CodeAtlas v2.1.0 with legacy migration', () => {
+  const cargo = read('src-tauri/Cargo.toml');
+  const tauri = read('src-tauri/tauri.conf.json');
+  const pkg = read('frontend/package.json');
+  const cfg = read('src-tauri/src/config.rs');
+  const db = read('src-tauri/src/database.rs');
+  const readme = read('README.md');
+  const wf = read('.github/workflows/release.yml');
+
+  assert.ok(cargo.includes('name = "codeatlas-desktop"'), 'Cargo.toml package not renamed to codeatlas-desktop');
+  assert.ok(cargo.includes('name = "codeatlas_lib"'), 'Cargo.toml lib not renamed to codeatlas_lib');
+  assert.ok(cargo.includes('version = "2.1.0"'), 'Cargo.toml version must be 2.1.0');
+  assert.ok(tauri.includes('"productName": "CodeAtlas"'), 'tauri.conf.json productName not CodeAtlas');
+  assert.ok(tauri.includes('"version": "2.1.0"'), 'tauri.conf.json version must be 2.1.0');
+  assert.ok(pkg.includes('"name": "codeatlas-desktop-ui"'), 'frontend/package.json not renamed');
+  assert.ok(pkg.includes('"version": "2.1.0"'), 'frontend/package.json version must be 2.1.0');
+  assert.ok(cfg.includes('LEGACY_SERVICE_NAME'), 'Missing legacy keyring fallback in config.rs');
+  assert.ok(db.includes('codeatlas.db') && db.includes('git_reverse.db'), 'Missing codeatlas.db migration in database.rs');
+  for (const [label, content] of [
+    ['Cargo.toml', cargo],
+    ['tauri.conf.json', tauri],
+    ['frontend/package.json', pkg],
+    ['README.md', readme],
+    ['release.yml', wf],
+  ]) {
+    assert.ok(!/git-reverse/i.test(content), `Found legacy git-reverse reference in ${label}`);
+  }
+});
+
+test('Phase B: Standalone codeatlas CLI binary implements all 8 subcommands and --json mode', () => {
+  const cli = read('src-tauri/src/bin/codeatlas.rs');
+  for (const sub of ['"analyze"', '"repos"', '"search"', '"slice"', '"neighbors"', '"audit"', '"export"', '"mcp"']) {
+    assert.ok(cli.includes(sub), `Missing CLI subcommand ${sub}`);
+  }
+  assert.ok(cli.includes('--json'), 'Missing --json output flag in CLI');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

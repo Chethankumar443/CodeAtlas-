@@ -21,22 +21,31 @@ jobs:
             os: windows-latest
             bundles: msi
             artifact_name: codeatlas-windows
+            cli_src: src-tauri/target/release/codeatlas.exe
+            cli_dest: dist-cli/codeatlas-cli-windows-x64.exe
             upload_paths: |
               src-tauri/target/release/bundle/msi/*.msi
-              src-tauri/target/release/git-reverse-desktop.exe
+              src-tauri/target/release/codeatlas-desktop.exe
+              dist-cli/codeatlas-cli-windows-x64.exe
           - label: macOS
             os: macos-15-intel
             bundles: dmg
             artifact_name: codeatlas-macos
+            cli_src: src-tauri/target/release/codeatlas
+            cli_dest: dist-cli/codeatlas-cli-macos-x64
             upload_paths: |
               src-tauri/target/release/bundle/dmg/*.dmg
+              dist-cli/codeatlas-cli-macos-x64
           - label: Linux
             os: ubuntu-22.04
             bundles: appimage,deb
             artifact_name: codeatlas-linux
+            cli_src: src-tauri/target/release/codeatlas
+            cli_dest: dist-cli/codeatlas-cli-linux-x64
             upload_paths: |
               src-tauri/target/release/bundle/appimage/*.AppImage
               src-tauri/target/release/bundle/deb/*.deb
+              dist-cli/codeatlas-cli-linux-x64
 
     steps:
       - name: Checkout repository
@@ -76,6 +85,15 @@ jobs:
       - name: Build Tauri desktop binary and installer
         run: npx --prefix frontend tauri build --bundles ${{ matrix.bundles }}
 
+      - name: Build standalone CodeAtlas CLI binary
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin codeatlas
+
+      - name: Stage platform-tagged CLI binary
+        shell: bash
+        run: |
+          mkdir -p dist-cli
+          cp "${{ matrix.cli_src }}" "${{ matrix.cli_dest }}"
+
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -91,6 +109,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository (for release notes)
+        uses: actions/checkout@v4
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
@@ -102,7 +123,29 @@ jobs:
           ls -la dist-artifacts
           test "$(ls -A dist-artifacts | wc -l)" -gt 0
 
-      - name: Create or update GitHub Release
+      - name: Resolve release notes file
+        id: notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="RELEASE_NOTES_${TAG}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            echo "body_path=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+          else
+            echo "body_path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update GitHub Release (with curated release notes)
+        if: steps.notes.outputs.body_path != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "CodeAtlas ${{ github.ref_name }} — Desktop App, Standalone CLI & Cross-Platform Releases"
+          body_path: ${{ steps.notes.outputs.body_path }}
+          files: dist-artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create or update GitHub Release (auto-generated notes fallback)
+        if: steps.notes.outputs.body_path == ''
         uses: softprops/action-gh-release@v2
         with:
           files: dist-artifacts/*
