@@ -39,7 +39,7 @@ const BANNER: [&str; 5] = [
 ];
 
 // (command, type_badge, description, runs_immediately)
-const SLASH_COMMANDS: [(&str, &str, &str, bool); 20] = [
+const SLASH_COMMANDS: [(&str, &str, &str, bool); 21] = [
     ("/copilot", "ARG", "Ask CodeAtlas Copilot (default mode)", false),
     ("/analyze", "ARG", "Index local folder or GitHub URL", false),
     ("/repos", "RUN", "List locally indexed repositories", true),
@@ -58,6 +58,7 @@ const SLASH_COMMANDS: [(&str, &str, &str, bool); 20] = [
     ("/status", "RUN", "SQLite, config, model & keyring health", true),
     ("/update", "RUN", "Check GitHub Releases for updates", true),
     ("/clear", "RUN", "Clear stream & restore banner", true),
+    ("/setup", "RUN", "3-step first-run setup wizard", true),
     ("/help", "RUN", "Interactive commands & shortcuts guide", true),
     ("/quit", "RUN", "Exit CodeAtlas", true),
 ];
@@ -261,6 +262,7 @@ enum ModalKind {
     Settings,
     Models,
     Help,
+    Onboarding,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +380,8 @@ struct App {
     modal_note: Option<(String, LineTone)>,
     models_list: Vec<llm::ModelInfo>,
     models_filter: String,
+    onboarding_step: usize,
+    onboarding_target: String,
 
     copilot_mode: bool,
     copilot_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -428,6 +432,8 @@ impl App {
             modal_note: None,
             models_list: Vec::new(),
             models_filter: String::new(),
+            onboarding_step: 0,
+            onboarding_target: String::from("."),
             copilot_mode: true,
             copilot_cancel: None,
             copilot_messages: Vec::new(),
@@ -446,6 +452,9 @@ impl App {
             rx,
         };
         app.reload_sessions();
+        if !app.cfg.first_run_complete && app.sessions.is_empty() {
+            app.modal = ModalKind::Onboarding;
+        }
         app.spawn_update_check();
         app
     }
@@ -739,6 +748,7 @@ impl App {
                 self.scroll_offset = 0;
                 self.set_status("cleared", LineTone::Dim);
             }
+            "setup" | "onboarding" | "tour" => self.open_onboarding(),
             "help" | "?" => self.open_help(),
             "quit" | "exit" | "q" => self.should_quit = true,
             other => {
@@ -1383,6 +1393,26 @@ impl App {
         self.modal_note = None;
     }
 
+    fn open_onboarding(&mut self) {
+        self.cfg = config::load_config();
+        self.modal = ModalKind::Onboarding;
+        self.onboarding_step = 0;
+        self.modal_idx = 0;
+        self.modal_scroll = 0;
+        self.edit_field = None;
+        self.modal_note = None;
+    }
+
+    fn finish_onboarding(&mut self) {
+        self.modal = ModalKind::None;
+        self.edit_field = None;
+        self.modal_note = None;
+        if !self.cfg.first_run_complete {
+            self.cfg.first_run_complete = true;
+            let _ = config::save_config(&self.cfg);
+        }
+    }
+
     fn run_copilot(&mut self, question: &str) {
         if self.busy {
             self.push_line("  [WARN] task already running (press Esc to cancel)", LineTone::Warn);
@@ -1623,6 +1653,7 @@ Answer accurately using the repository context below. Cite file paths and line n
             ModalKind::Settings => settings_rows(self).len(),
             ModalKind::Models => self.filtered_models().len(),
             ModalKind::Help => SLASH_COMMANDS.len(),
+            ModalKind::Onboarding => if self.onboarding_step < 2 { 3 } else { 1 },
             ModalKind::None => return,
         };
         if len == 0 {
@@ -1691,6 +1722,10 @@ Answer accurately using the repository context below. Cite file paths and line n
                 self.cfg.export_dir = val;
                 config::save_config(&self.cfg).map(|_| "Export directory updated.".to_string())
             }
+            "onboarding_target" => {
+                self.onboarding_target = if val.is_empty() { ".".to_string() } else { val };
+                Ok(format!("Target set to {}", self.onboarding_target))
+            }
             _ => Ok(String::new()),
         };
         match res {
@@ -1718,6 +1753,72 @@ Answer accurately using the repository context below. Cite file paths and line n
                         field.value.push(c);
                     }
                 }
+                _ => {}
+            }
+            return;
+        }
+
+        if self.modal == ModalKind::Onboarding {
+            match code {
+                KeyCode::Esc => self.finish_onboarding(),
+                KeyCode::Up if self.onboarding_step < 2 => {
+                    self.modal_idx = (self.modal_idx + 2) % 3;
+                }
+                KeyCode::Down if self.onboarding_step < 2 => {
+                    self.modal_idx = (self.modal_idx + 1) % 3;
+                }
+                KeyCode::Left => {
+                    if self.onboarding_step == 0 && self.modal_idx == 0 {
+                        self.cycle_provider(-1);
+                    } else if self.onboarding_step > 0 {
+                        self.onboarding_step -= 1;
+                        self.modal_idx = 0;
+                        self.modal_note = None;
+                    }
+                }
+                KeyCode::Right if self.onboarding_step == 0 && self.modal_idx == 0 => {
+                    self.cycle_provider(1);
+                }
+                KeyCode::Char('s') if self.onboarding_step < 2 => {
+                    self.onboarding_step += 1;
+                    self.modal_idx = 0;
+                    self.modal_note = None;
+                }
+                KeyCode::Enter => match (self.onboarding_step, self.modal_idx) {
+                    (0, 0) => self.cycle_provider(1),
+                    (0, 1) => {
+                        self.edit_field = Some(EditField {
+                            label: "API Key".to_string(),
+                            key: "api_key",
+                            value: String::new(),
+                            masked: true,
+                        });
+                    }
+                    (0, _) => {
+                        self.onboarding_step = 1;
+                        self.modal_idx = 0;
+                        self.modal_note = None;
+                    }
+                    (1, 0) => {
+                        self.edit_field = Some(EditField {
+                            label: "Path / URL".to_string(),
+                            key: "onboarding_target",
+                            value: self.onboarding_target.clone(),
+                            masked: false,
+                        });
+                    }
+                    (1, 1) => {
+                        let target = self.onboarding_target.clone();
+                        self.finish_onboarding();
+                        self.spawn_analyze(target);
+                    }
+                    (1, _) => {
+                        self.onboarding_step = 2;
+                        self.modal_idx = 0;
+                        self.modal_note = None;
+                    }
+                    _ => self.finish_onboarding(),
+                },
                 _ => {}
             }
             return;
@@ -2713,6 +2814,11 @@ fn help_detail(cmd: &'static str) -> (&'static str, &'static str, &'static str) 
             "/clear",
             "Clears the stream, resets Copilot conversation context, and restores the startup banner.",
         ),
+        "/setup" => (
+            "Setup & System",
+            "/setup",
+            "Opens the 3-step first-run setup wizard (connect provider, index first repo, quick shortcuts). Shares completion state with Desktop.",
+        ),
         "/help" => (
             "Setup & System",
             "/help",
@@ -2733,7 +2839,169 @@ fn draw_modal(f: &mut Frame, app: &App, root: Rect) {
         ModalKind::Settings => draw_settings_modal(f, app, root),
         ModalKind::Models => draw_models_modal(f, app, root),
         ModalKind::Help => draw_help_modal(f, app, root),
+        ModalKind::Onboarding => draw_onboarding_modal(f, app, root),
     }
+}
+
+fn draw_onboarding_modal(f: &mut Frame, app: &App, root: Rect) {
+    let t = &app.theme;
+    let area = centered_rect(76, 18, root);
+    f.render_widget(Clear, area);
+
+    let step_num = app.onboarding_step + 1;
+    let step_title = match app.onboarding_step {
+        0 => "Connect Provider (Optional)",
+        1 => "Index Your First Repo",
+        _ => "Ready to Go",
+    };
+    let title = format!(" Setup · Step {step_num}/3 · {step_title} ");
+    let hint = if app.edit_field.is_some() {
+        " Enter save · Esc cancel "
+    } else if app.onboarding_step < 2 {
+        " ↑↓ move · Enter select · s skip · Esc close "
+    } else {
+        " Enter start · ← back · Esc close "
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(t.accent())
+        .title(Span::styled(title, t.accent_bold()))
+        .title_bottom(Line::from(Span::styled(hint, t.dim())).alignment(Alignment::Right));
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let inner_w = inner.width.saturating_sub(4) as usize;
+    let mut lines: Vec<Line> = vec![Line::from("")];
+
+    // Monochrome step progress strip
+    let mut dots = vec![Span::raw("  ")];
+    for (idx, lbl) in ["1 Provider", "2 Repo", "3 Ready"].iter().enumerate() {
+        if idx == app.onboarding_step {
+            dots.push(Span::styled(format!("[{lbl}]"), t.selected()));
+        } else if idx < app.onboarding_step {
+            dots.push(Span::styled(format!(" ✓ {lbl} "), t.accent()));
+        } else {
+            dots.push(Span::styled(format!(" {lbl} "), t.dim()));
+        }
+        dots.push(Span::raw("  "));
+    }
+    lines.push(Line::from(dots));
+    lines.push(Line::from(""));
+
+    match app.onboarding_step {
+        0 => {
+            let key_state = if app.cfg.has_api_key {
+                "•••••••• (saved in OS Keyring)".to_string()
+            } else {
+                "not set (Enter to add, or press s for offline Tier-0)".to_string()
+            };
+            let rows = [
+                ("Provider", format!("{}  (←→ or Enter to cycle)", app.cfg.provider_preset)),
+                ("API Key", key_state),
+                ("Continue →", "Proceed to Step 2 (index repository)".to_string()),
+            ];
+            let val_max = inner_w.saturating_sub(18).max(12);
+            for (i, (lbl, val)) in rows.iter().enumerate() {
+                let sel = i == app.modal_idx && app.edit_field.is_none();
+                let v = truncate(val, val_max);
+                if sel {
+                    lines.push(Line::from(vec![
+                        Span::styled(" ▸ ", t.selected()),
+                        Span::styled(format!("{lbl:<14}"), t.selected()),
+                        Span::styled(format!("{v:<val_max$} "), t.selected_muted()),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::raw("   "),
+                        Span::styled(format!("{lbl:<14}"), t.bold()),
+                        Span::styled(v, t.dim()),
+                    ]));
+                }
+            }
+        }
+        1 => {
+            let cwd_label = std::env::current_dir()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                .unwrap_or_else(|| ".".to_string());
+            let target_disp = if app.onboarding_target == "." {
+                format!(".  ({cwd_label})")
+            } else {
+                app.onboarding_target.clone()
+            };
+            let rows = [
+                ("Target", format!("{target_disp}  (Enter to edit path/URL)")),
+                ("Index Now →", "Build local SQLite code graph & start Copilot".to_string()),
+                ("Skip →", "Continue without indexing yet".to_string()),
+            ];
+            let val_max = inner_w.saturating_sub(18).max(12);
+            for (i, (lbl, val)) in rows.iter().enumerate() {
+                let sel = i == app.modal_idx && app.edit_field.is_none();
+                let v = truncate(val, val_max);
+                if sel {
+                    lines.push(Line::from(vec![
+                        Span::styled(" ▸ ", t.selected()),
+                        Span::styled(format!("{lbl:<14}"), t.selected()),
+                        Span::styled(format!("{v:<val_max$} "), t.selected_muted()),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::raw("   "),
+                        Span::styled(format!("{lbl:<14}"), t.bold()),
+                        Span::styled(v, t.dim()),
+                    ]));
+                }
+            }
+        }
+        _ => {
+            lines.push(Line::from(vec![
+                Span::styled("  Ask anything   ", t.accent_bold()),
+                Span::styled("Copilot mode is active (Tier-0 FTS5 → streaming LLM)", t.dim()),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled("  / commands     ", t.accent_bold()),
+                Span::styled("Slash palette · /help opens interactive command runner", t.dim()),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled("  @file#line     ", t.accent_bold()),
+                Span::styled("Redacted code slice · ! cmd runs shell commands", t.dim()),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled("  Ctrl+C         ", t.accent_bold()),
+                Span::styled("Clean exit with Session Key synced to Desktop [CLI]", t.dim()),
+            ]));
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                Span::styled(" ▸ ", t.selected()),
+                Span::styled(" Start using CodeAtlas (Enter) ", t.selected()),
+            ]));
+        }
+    }
+
+    if let Some(ref field) = app.edit_field {
+        lines.push(Line::from(""));
+        let shown = if field.masked {
+            "•".repeat(field.value.chars().count())
+        } else {
+            field.value.clone()
+        };
+        let blink_on = (app.tick / 6) % 2 == 0;
+        let cur = if blink_on { "▍" } else { " " };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {} ", field.label), t.accent_bold()),
+            Span::styled("❯ ", t.accent()),
+            Span::styled(truncate(&shown, inner_w.saturating_sub(24)), t.text()),
+            Span::styled(cur, t.accent_bold()),
+        ]));
+    } else if let Some((ref note, tone)) = app.modal_note {
+        lines.push(Line::from(""));
+        lines.push(Line::styled(format!("  {note}"), style_for_tone(t, tone)));
+    }
+
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn draw_help_modal(f: &mut Frame, app: &App, root: Rect) {
