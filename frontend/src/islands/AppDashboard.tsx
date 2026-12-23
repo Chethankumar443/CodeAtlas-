@@ -74,6 +74,7 @@ export default function AppDashboard() {
   // First-launch-only onboarding tour (never shown for existing users with sessions)
   const [tourOpen, setTourOpen] = useState(false);
   const tourCheckedRef = useRef(false);
+  const themeInitializedRef = useRef(false);
 
   // Lifted persistent analysis job state (survives tab switches)
   const [composerText, setComposerText] = useState('');
@@ -131,7 +132,11 @@ export default function AppDashboard() {
   }, [analysisRunning]);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+    setTheme((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      ApiService.saveConfig({ theme: next }).catch(() => {});
+      return next;
+    });
   }, []);
 
   const addToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -258,8 +263,11 @@ export default function AppDashboard() {
   const refreshConfig = useCallback(() => {
     ApiService.getConfig()
       .then((config: any) => {
-        if (config.theme === 'light' || config.theme === 'dark') {
-          setTheme(config.theme);
+        if (!themeInitializedRef.current) {
+          themeInitializedRef.current = true;
+          if (config.theme === 'light' || config.theme === 'dark') {
+            setTheme(config.theme);
+          }
         }
         setHasApiKey(Boolean(config.has_api_key));
         if (config.provider_preset) {
