@@ -1,6 +1,6 @@
-use codeatlas_lib::{analyzer, code_graph, config, database, diff_audit, export, mcp};
+use codeatlas_lib::{analyzer, code_graph, config, database, diff_audit, export, mcp, updater};
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -14,6 +14,7 @@ USAGE:
 COMMANDS:
   analyze <path|url> [--budget N] [--json]   Index a local folder or GitHub repo into SQLite
   repos [--query TEXT] [--json]              List all locally indexed repositories
+  summary [--session ID] [--json]            Show file, symbol, edge counts & top symbols
   search <query> [--session ID] [--limit N] [--json]
                                              Search indexed symbols via local FTS5 (0 tokens)
   slice <file> <line> [--radius N] [--session ID] [--json]
@@ -21,6 +22,10 @@ COMMANDS:
   neighbors <file> [--session ID] [--json]   Show incoming and outgoing import edges
   audit [--session ID] [--json]              Run offline git blast-radius, secret & license audit
   export <format> [--session ID] [--json]    Export agents_md | cursorrules | claude_md | markdown | pdf
+  delete <session_id>                        Delete an indexed repository session & its graph
+  status [--json]                            Show local DB, config path, model & keyring status
+  update [--install] [--json]                Check GitHub Releases for a newer version
+  open                                       Launch the paired CodeAtlas Desktop app
   mcp                                        Start headless read-only JSON-RPC 2.0 stdio MCP server
 
 GLOBAL OPTIONS:
@@ -78,11 +83,11 @@ fn cmd_analyze(args: &[String]) -> Result<(), String> {
         target,
         &summary.repo_name,
         &summary.primary_language,
-        summary.file_count as i64,
+        summary.file_count,
         &summary.digest,
         "offline-cli",
         &summary.source_license,
-        summary.secret_warnings as i64,
+        summary.secret_warnings,
     )?;
 
     let (sym_count, edge_count) =
@@ -135,6 +140,28 @@ fn cmd_repos(args: &[String]) -> Result<(), String> {
             "#{:<4} {:<32} {:<12} {:>4} files  [{}]  {}",
             s.id, s.repo_name, s.language, s.file_count, s.source_license, s.created_at
         );
+    }
+    Ok(())
+}
+
+fn cmd_summary(args: &[String]) -> Result<(), String> {
+    let session_id = resolve_session_id(args)?;
+    let as_json = has_flag(args, "--json");
+    let summary = code_graph::get_graph_summary(session_id)?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
+        return Ok(());
+    }
+    println!(
+        "Graph Summary (session #{})\n  Files: {} | Symbols: {} | Import edges: {}",
+        summary.session_id, summary.file_count, summary.symbol_count, summary.edge_count
+    );
+    if !summary.top_symbols.is_empty() {
+        println!("  Top symbols:");
+        for sym in summary.top_symbols.iter().take(12) {
+            println!("    - {}:{}  [{}] {}", sym.file_path, sym.line, sym.kind, sym.name);
+        }
     }
     Ok(())
 }
@@ -280,6 +307,113 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_delete(args: &[String]) -> Result<(), String> {
+    let raw = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .ok_or_else(|| "Usage: codeatlas delete <session_id>".to_string())?;
+    let session_id = raw
+        .parse::<i64>()
+        .map_err(|_| format!("Invalid session id: '{raw}'"))?;
+    database::delete_session(session_id)?;
+    println!("Deleted session #{session_id} and its local graph records.");
+    Ok(())
+}
+
+fn cmd_status(args: &[String]) -> Result<(), String> {
+    let as_json = has_flag(args, "--json");
+    let health = database::health_stats()?;
+    let cfg = config::load_config();
+    let cfg_path = config::config_path().to_string_lossy().to_string();
+    let has_api_key = config::get_api_key().is_some();
+    let has_gh_token = config::get_github_token().is_some();
+
+    if as_json {
+        let payload = serde_json::json!({
+            "version": VERSION,
+            "db_path": health.db_path,
+            "db_size_kb": health.db_size_kb,
+            "session_count": health.session_count,
+            "complete_count": health.complete_count,
+            "config_path": cfg_path,
+            "provider_preset": cfg.provider_preset,
+            "model_id": cfg.model_id,
+            "has_api_key": has_api_key,
+            "has_github_token": has_gh_token,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        return Ok(());
+    }
+    println!(
+        "CodeAtlas v{VERSION}\n  Database: {} ({} KB)\n  Sessions: {} ({} complete)\n  Config:   {}\n  Provider: {} ({})\n  Keyring:  API key={} | GitHub token={}",
+        health.db_path,
+        health.db_size_kb,
+        health.session_count,
+        health.complete_count,
+        cfg_path,
+        cfg.provider_preset,
+        cfg.model_id,
+        if has_api_key { "set" } else { "not set" },
+        if has_gh_token { "set" } else { "not set" }
+    );
+    Ok(())
+}
+
+fn cmd_update(args: &[String]) -> Result<(), String> {
+    let do_install = has_flag(args, "--install");
+    let as_json = has_flag(args, "--json");
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let info = rt.block_on(updater::check_for_update())?;
+
+    if as_json && !do_install {
+        println!("{}", serde_json::to_string_pretty(&info).unwrap_or_default());
+        return Ok(());
+    }
+
+    if !info.update_available {
+        println!("CodeAtlas v{} is already up to date.", info.current_version);
+        return Ok(());
+    }
+
+    println!(
+        "Update available: v{} -> v{}",
+        info.current_version, info.latest_version
+    );
+    if do_install {
+        let (Some(url), Some(name)) = (info.asset_download_url, info.asset_name) else {
+            return Err(format!("No installer asset matched this OS. Visit: {}", info.release_url));
+        };
+        let msg = rt.block_on(updater::download_and_install_update(&url, &name))?;
+        println!("{msg}");
+    } else {
+        println!("Run `codeatlas update --install` or visit: {}", info.release_url);
+    }
+    Ok(())
+}
+
+fn cmd_open() -> Result<(), String> {
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    let parent = current.parent().ok_or_else(|| "Could not determine binary directory.".to_string())?;
+    let desktop_name = if cfg!(target_os = "windows") {
+        "codeatlas-desktop.exe"
+    } else {
+        "codeatlas-desktop"
+    };
+    let candidate = parent.join(desktop_name);
+    if !candidate.exists() {
+        return Err(format!(
+            "Could not find {} next to {}. Place both binaries in the same folder or launch CodeAtlas from your Applications menu.",
+            desktop_name,
+            current.display()
+        ));
+    }
+    Command::new(&candidate)
+        .spawn()
+        .map_err(|e| format!("Failed to launch {}: {e}", candidate.display()))?;
+    println!("Launched {}.", candidate.display());
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
@@ -297,11 +431,16 @@ fn main() -> ExitCode {
     let res = match sub {
         "analyze" => cmd_analyze(rest),
         "repos" => cmd_repos(rest),
+        "summary" => cmd_summary(rest),
         "search" => cmd_search(rest),
         "slice" => cmd_slice(rest),
         "neighbors" => cmd_neighbors(rest),
         "audit" => cmd_audit(rest),
         "export" => cmd_export(rest),
+        "delete" => cmd_delete(rest),
+        "status" => cmd_status(rest),
+        "update" => cmd_update(rest),
+        "open" => cmd_open(),
         "mcp" | "--mcp" => {
             mcp::run_stdio_mcp_server();
             Ok(())

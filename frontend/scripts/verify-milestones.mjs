@@ -312,9 +312,23 @@ test('Phase A: Core manifests and active configs are fully rebranded to CodeAtla
   }
 });
 
-test('Phase B: Standalone codeatlas CLI binary implements all 8 subcommands and --json mode', () => {
+test('Phase B: Standalone codeatlas CLI binary implements all 13 subcommands and --json mode', () => {
   const cli = read('src-tauri/src/bin/codeatlas.rs');
-  for (const sub of ['"analyze"', '"repos"', '"search"', '"slice"', '"neighbors"', '"audit"', '"export"', '"mcp"']) {
+  for (const sub of [
+    '"analyze"',
+    '"repos"',
+    '"summary"',
+    '"search"',
+    '"slice"',
+    '"neighbors"',
+    '"audit"',
+    '"export"',
+    '"delete"',
+    '"status"',
+    '"update"',
+    '"open"',
+    '"mcp"',
+  ]) {
     assert.ok(cli.includes(sub), `Missing CLI subcommand ${sub}`);
   }
   assert.ok(cli.includes('--json'), 'Missing --json output flag in CLI');
