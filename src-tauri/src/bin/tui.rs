@@ -39,7 +39,8 @@ const BANNER: [&str; 5] = [
 ];
 
 // (command, type_badge, description, runs_immediately)
-const SLASH_COMMANDS: [(&str, &str, &str, bool); 19] = [
+const SLASH_COMMANDS: [(&str, &str, &str, bool); 20] = [
+    ("/copilot", "ARG", "Ask CodeAtlas Copilot (default mode)", false),
     ("/analyze", "ARG", "Index local folder or GitHub URL", false),
     ("/repos", "RUN", "List locally indexed repositories", true),
     ("/use", "ARG", "Switch active repository (<id|name>)", false),
@@ -57,7 +58,7 @@ const SLASH_COMMANDS: [(&str, &str, &str, bool); 19] = [
     ("/status", "RUN", "SQLite, config, model & keyring health", true),
     ("/update", "RUN", "Check GitHub Releases for updates", true),
     ("/clear", "RUN", "Clear stream & restore banner", true),
-    ("/help", "RUN", "Show commands & keyboard shortcuts", true),
+    ("/help", "RUN", "Interactive commands & shortcuts guide", true),
     ("/quit", "RUN", "Exit CodeAtlas", true),
 ];
 
@@ -259,6 +260,7 @@ enum ModalKind {
     None,
     Settings,
     Models,
+    Help,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +306,8 @@ enum WorkerMsg {
     UpdateDone(Result<String, String>),
     ModelsLoaded(Result<Vec<llm::ModelInfo>, String>),
     ConnTested(Result<String, String>),
+    CopilotChunk(String),
+    CopilotDone(Result<String, String>),
 }
 
 /// Panic-safe terminal guard: restores raw mode, alt-screen, mouse, paste, and cursor.
@@ -369,6 +373,12 @@ struct App {
     models_list: Vec<llm::ModelInfo>,
     models_filter: String,
 
+    copilot_mode: bool,
+    copilot_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    copilot_messages: Vec<llm::ChatMessage>,
+    copilot_stream_buf: String,
+    copilot_stream_block_idx: Option<usize>,
+
     status_note: String,
     status_tone: LineTone,
     update_badge: Option<String>,
@@ -411,7 +421,12 @@ impl App {
             modal_note: None,
             models_list: Vec::new(),
             models_filter: String::new(),
-            status_note: String::from("ready"),
+            copilot_mode: true,
+            copilot_cancel: None,
+            copilot_messages: Vec::new(),
+            copilot_stream_buf: String::new(),
+            copilot_stream_block_idx: None,
+            status_note: String::from("copilot ready"),
             status_tone: LineTone::Dim,
             update_badge: None,
             busy: false,
@@ -646,11 +661,24 @@ impl App {
             return;
         }
 
-        self.run_search(&raw);
+        if self.copilot_mode {
+            self.run_copilot(&raw);
+        } else {
+            self.run_search(&raw);
+        }
     }
 
     fn run_slash(&mut self, cmd: &str, arg: &str) {
         match cmd {
+            "copilot" | "ask" | "chat" => {
+                self.copilot_mode = true;
+                if arg.is_empty() {
+                    self.set_status("copilot mode active", LineTone::Accent);
+                    self.push_line("  copilot mode active — ask anything about the active repo.", LineTone::Dim);
+                } else {
+                    self.run_copilot(arg);
+                }
+            }
             "analyze" | "index" => {
                 let target = if arg.is_empty() { "." } else { arg };
                 self.spawn_analyze(target.to_string());
@@ -697,10 +725,13 @@ impl App {
             "update" => self.spawn_update_check(),
             "clear" => {
                 self.stream.clear();
+                self.copilot_messages.clear();
+                self.copilot_stream_buf.clear();
+                self.copilot_stream_block_idx = None;
                 self.scroll_offset = 0;
                 self.set_status("cleared", LineTone::Dim);
             }
-            "help" | "?" => self.run_help(),
+            "help" | "?" => self.open_help(),
             "quit" | "exit" | "q" => self.should_quit = true,
             other => {
                 self.push_line(
@@ -1221,8 +1252,167 @@ impl App {
                         }
                     }
                 }
+                WorkerMsg::CopilotChunk(chunk) => {
+                    self.copilot_stream_buf.push_str(&chunk);
+                    let mut lines = vec![StyledLine::new("  copilot", LineTone::Dim)];
+                    for l in self.copilot_stream_buf.lines() {
+                        lines.push(StyledLine::new(format!("  {l}"), LineTone::Normal));
+                    }
+                    if self.copilot_stream_buf.ends_with('\n') {
+                        lines.push(StyledLine::new("  ", LineTone::Normal));
+                    }
+                    if let Some(idx) = self.copilot_stream_block_idx {
+                        if let Some(block) = self.stream.get_mut(idx) {
+                            block.lines = lines;
+                        }
+                    }
+                    self.scroll_offset = 0;
+                }
+                WorkerMsg::CopilotDone(res) => {
+                    self.busy = false;
+                    self.copilot_cancel = None;
+                    let idx_opt = self.copilot_stream_block_idx.take();
+                    match res {
+                        Ok(full) => {
+                            let final_text = if full.trim().is_empty() {
+                                self.copilot_stream_buf.clone()
+                            } else {
+                                full
+                            };
+                            if !final_text.trim().is_empty() {
+                                self.copilot_messages.push(llm::ChatMessage {
+                                    role: "assistant".into(),
+                                    content: final_text.clone(),
+                                });
+                            }
+                            if let Some(idx) = idx_opt {
+                                if let Some(block) = self.stream.get_mut(idx) {
+                                    let mut lines = vec![StyledLine::new("  copilot", LineTone::Dim)];
+                                    for l in final_text.lines() {
+                                        lines.push(StyledLine::new(format!("  {l}"), LineTone::Normal));
+                                    }
+                                    block.lines = lines;
+                                    block.collapsible = block.lines.len() > COLLAPSE_PREVIEW_LINES + 4;
+                                }
+                            }
+                            self.copilot_stream_buf.clear();
+                            self.set_status("ready", LineTone::Dim);
+                        }
+                        Err(e) => {
+                            self.copilot_stream_buf.clear();
+                            if e.to_lowercase().contains("cancel") {
+                                self.push_line("  [WARN] copilot stream canceled.", LineTone::Warn);
+                                self.set_status("canceled", LineTone::Dim);
+                            } else {
+                                self.push_line(format!("  [ERR] copilot failed: {e}"), LineTone::Err);
+                                self.set_status("error", LineTone::Err);
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    fn open_help(&mut self) {
+        self.modal = ModalKind::Help;
+        self.modal_idx = 0;
+        self.modal_scroll = 0;
+        self.edit_field = None;
+        self.modal_note = None;
+    }
+
+    fn run_copilot(&mut self, question: &str) {
+        if self.busy {
+            self.push_line("  [WARN] task already running (press Esc to cancel)", LineTone::Warn);
+            return;
+        }
+        let Some(session_id) = self.active_session_id else {
+            self.push_line(
+                "  No repository indexed yet. Run /analyze . first.",
+                LineTone::Warn,
+            );
+            return;
+        };
+
+        let route = code_graph::route_copilot_query(session_id, question);
+        if let Some(direct) = route.direct_answer {
+            let mut lines = vec![StyledLine::new(
+                "  copilot · tier 0 local graph (0 tok)",
+                LineTone::Dim,
+            )];
+            for l in direct.lines() {
+                lines.push(StyledLine::new(format!("  {l}"), LineTone::Normal));
+            }
+            self.push_block(StreamBlock::collapsible(lines));
+            self.set_status("tier 0 · 0 tok", LineTone::Dim);
+            return;
+        }
+
+        let cfg = config::load_config();
+        let url = cfg.base_url.clone();
+        let model = cfg.model_id.clone();
+        let key = config::get_api_key();
+        let is_local = url.contains("localhost") || url.contains("127.0.0.1");
+        if !is_local && key.as_deref().unwrap_or("").is_empty() {
+            self.push_line(
+                "  [WARN] No API key configured. Run /connect to add one (or use /search for 0-token lookup).",
+                LineTone::Warn,
+            );
+            return;
+        }
+
+        let system_prompt = format!(
+            "You are CodeAtlas Copilot, a concise local-first code graph assistant. \
+Answer accurately using the repository context below. Cite file paths and line numbers when available.\n\n{}",
+            route.context_block
+        );
+        self.copilot_messages.push(llm::ChatMessage {
+            role: "user".into(),
+            content: question.to_string(),
+        });
+        if self.copilot_messages.len() > 12 {
+            let drop_n = self.copilot_messages.len() - 12;
+            self.copilot_messages.drain(..drop_n);
+        }
+
+        let mut req_msgs = vec![llm::ChatMessage {
+            role: "system".into(),
+            content: system_prompt,
+        }];
+        req_msgs.extend(self.copilot_messages.clone());
+
+        self.copilot_stream_buf.clear();
+        self.stream.push(StreamBlock::plain(vec![StyledLine::new(
+            format!("  copilot · {} · ~{} tok", model, route.estimated_tokens),
+            LineTone::Dim,
+        )]));
+        self.copilot_stream_block_idx = Some(self.stream.len() - 1);
+        self.scroll_offset = 0;
+
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.copilot_cancel = Some(cancel.clone());
+        self.busy = true;
+        self.set_status(format!("copilot ({model})"), LineTone::Accent);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let tx_chunk = tx.clone();
+            let res = tokio::runtime::Runtime::new()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| {
+                    rt.block_on(llm::generate_completion_stream(
+                        &url,
+                        key.as_deref(),
+                        &model,
+                        req_msgs,
+                        cancel,
+                        |chunk| {
+                            let _ = tx_chunk.send(WorkerMsg::CopilotChunk(chunk.to_string()));
+                        },
+                    ))
+                });
+            let _ = tx.send(WorkerMsg::CopilotDone(res));
+        });
     }
 
     fn toggle_last_collapsible(&mut self) {
@@ -1363,6 +1553,7 @@ impl App {
         let len = match self.modal {
             ModalKind::Settings => settings_rows(self).len(),
             ModalKind::Models => self.filtered_models().len(),
+            ModalKind::Help => SLASH_COMMANDS.len(),
             ModalKind::None => return,
         };
         if len == 0 {
@@ -1373,8 +1564,8 @@ impl App {
         } else {
             self.modal_idx = (self.modal_idx + 1).min(len - 1);
         }
-        if self.modal == ModalKind::Models {
-            let visible = 12usize;
+        if matches!(self.modal, ModalKind::Models | ModalKind::Help) {
+            let visible = if self.modal == ModalKind::Help { 16usize } else { 12usize };
             if self.modal_idx < self.modal_scroll {
                 self.modal_scroll = self.modal_idx;
             } else if self.modal_idx >= self.modal_scroll + visible {
@@ -1456,6 +1647,28 @@ impl App {
                 KeyCode::Char(c) => {
                     if let Some(ref mut field) = self.edit_field {
                         field.value.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if self.modal == ModalKind::Help {
+            match code {
+                KeyCode::Esc | KeyCode::Char('q') => self.modal = ModalKind::None,
+                KeyCode::Up => self.handle_modal_scroll(true),
+                KeyCode::Down => self.handle_modal_scroll(false),
+                KeyCode::Enter => {
+                    if let Some((cmd, _, _, runs_now)) = SLASH_COMMANDS.get(self.modal_idx).copied() {
+                        self.modal = ModalKind::None;
+                        self.set_input(String::new());
+                        if runs_now {
+                            self.push_echo(cmd);
+                            self.run_slash(cmd.trim_start_matches('/'), "");
+                        } else {
+                            self.set_input(format!("{cmd} "));
+                        }
                     }
                 }
                 _ => {}
@@ -1737,6 +1950,11 @@ impl App {
         let input_len = self.input.chars().count();
         match code {
             KeyCode::Esc => {
+                if let Some(ref flag) = self.copilot_cancel {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.set_status("canceling copilot…", LineTone::Warn);
+                    return;
+                }
                 let now = Instant::now();
                 if self
                     .last_esc
@@ -1753,6 +1971,7 @@ impl App {
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(input_len),
             KeyCode::Home => self.cursor = 0,
+            KeyCode::End if modifiers.contains(KeyModifiers::ALT) => self.scroll_bottom(),
             KeyCode::End => self.cursor = input_len,
             KeyCode::Tab if popup_len > 0 => self.accept_popup(),
             KeyCode::Up if popup_len > 0 => {
@@ -1765,7 +1984,6 @@ impl App {
             }
             KeyCode::Up if modifiers.contains(KeyModifiers::ALT) => self.scroll_up(1),
             KeyCode::Down if modifiers.contains(KeyModifiers::ALT) => self.scroll_down(1),
-            KeyCode::End if modifiers.contains(KeyModifiers::ALT) => self.scroll_bottom(),
             KeyCode::Char('g') if modifiers.contains(KeyModifiers::CONTROL) => self.scroll_top(),
             KeyCode::Up => self.history_prev(),
             KeyCode::Down => self.history_next(),
@@ -2244,13 +2462,15 @@ fn draw_composer(f: &mut Frame, app: &App, area: Rect) {
     let cursor_glyph = if blink_on { "▍" } else { " " };
 
     let line = if app.input.is_empty() {
+        let hint = if app.copilot_mode {
+            "Ask Copilot anything about the active repo, / commands, @ file, or ! cmd"
+        } else {
+            "Search symbols, paste path/URL, / commands, @ file, or ! cmd"
+        };
         Line::from(vec![
             Span::styled(" ❯ ", t.accent_bold()),
             Span::styled(cursor_glyph, t.accent_bold()),
-            Span::styled(
-                "Search symbols, paste path/URL, / commands, @ file, or ! cmd",
-                t.dim(),
-            ),
+            Span::styled(hint, t.dim()),
         ])
     } else {
         let byte_idx = char_to_byte_idx(&app.input, app.cursor);
@@ -2268,6 +2488,7 @@ fn draw_composer(f: &mut Frame, app: &App, area: Rect) {
         PopupKind::Slash => " slash ",
         PopupKind::FileAt => " file ",
         PopupKind::None if app.input.starts_with('!') => " shell ",
+        PopupKind::None if app.copilot_mode => " copilot ",
         PopupKind::None => "",
     };
 
@@ -2339,11 +2560,226 @@ fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+fn help_detail(cmd: &str) -> (&'static str, &'static str, &'static str) {
+    match cmd {
+        "/copilot" => (
+            "Core & Copilot",
+            "/copilot [question]",
+            "Default mode. Routes simple lookups through Tier-0 local FTS5 (0 tokens) and streams reasoning answers from your configured LLM provider.",
+        ),
+        "/analyze" => (
+            "Core & Copilot",
+            "/analyze [path|github_url]",
+            "Indexes a local directory or GitHub repository into SQLite (files, symbols, imports, secret count & license SPDX).",
+        ),
+        "/search" => (
+            "Core & Copilot",
+            "/search <query>",
+            "Runs an instant, 0-token FTS5 symbol search across the active repository graph.",
+        ),
+        "/slice" => (
+            "Core & Copilot",
+            "/slice <file> <line>",
+            "Opens a redacted code slice centered around <line>. Shortcut: type @file#line directly.",
+        ),
+        "/neighbors" => (
+            "Core & Copilot",
+            "/neighbors <file>",
+            "Shows incoming and outgoing import edges for a file in the active dependency graph.",
+        ),
+        "/repos" => (
+            "Repo & Graph",
+            "/repos",
+            "Lists all locally indexed repositories with session IDs, languages, file counts, and active marker.",
+        ),
+        "/use" => (
+            "Repo & Graph",
+            "/use <id|name>",
+            "Switches the active repository session and refreshes @ file autocomplete.",
+        ),
+        "/summary" => (
+            "Repo & Graph",
+            "/summary",
+            "Prints total files, symbols, import edges, and secret warnings for the active repo.",
+        ),
+        "/audit" => (
+            "Repo & Graph",
+            "/audit",
+            "Runs offline git blast-radius diff analysis, impacted module lookup, and license risk scoring.",
+        ),
+        "/export" => (
+            "Repo & Graph",
+            "/export [format]",
+            "Exports an agent spec (agents_md, cursorrules, claude_md, markdown, pdf) with a Local Redaction Certificate.",
+        ),
+        "/delete" => (
+            "Repo & Graph",
+            "/delete <id|name>",
+            "Deletes an indexed session from local SQLite after inline [y/N] confirmation.",
+        ),
+        "/connect" => (
+            "Setup & System",
+            "/connect",
+            "Opens the Keys tab to pick one of 11 providers and save your API key / GitHub token securely in the OS Keyring.",
+        ),
+        "/settings" => (
+            "Setup & System",
+            "/settings",
+            "Opens the 4-tab monochrome settings dialog: Keys, Model, Limits, and MCP.",
+        ),
+        "/models" => (
+            "Setup & System",
+            "/models",
+            "Fetches available models from your active provider with live search filtering and free-tier badges.",
+        ),
+        "/mcp" => (
+            "Setup & System",
+            "/mcp",
+            "Prints the ready-to-paste stdio JSON-RPC 2.0 config for Cursor, Claude Desktop, or Windsurf.",
+        ),
+        "/status" => (
+            "Setup & System",
+            "/status",
+            "Displays SQLite database path/size, session count, active model, keyring state, and free disk space.",
+        ),
+        "/update" => (
+            "Setup & System",
+            "/update",
+            "Checks GitHub Releases for a newer CodeAtlas version without leaving the terminal.",
+        ),
+        "/clear" => (
+            "Setup & System",
+            "/clear",
+            "Clears the stream, resets Copilot conversation context, and restores the startup banner.",
+        ),
+        "/help" => (
+            "Setup & System",
+            "/help",
+            "Opens this interactive command guide. Use ↑↓ to browse and Enter to run or insert any command.",
+        ),
+        "/quit" => (
+            "Setup & System",
+            "/quit",
+            "Cleanly exits CodeAtlas and restores raw mode, mouse capture, alt-screen, and cursor.",
+        ),
+        _ => ("General", cmd, "Run this command in CodeAtlas."),
+    }
+}
+
 fn draw_modal(f: &mut Frame, app: &App, root: Rect) {
     match app.modal {
         ModalKind::None => {}
         ModalKind::Settings => draw_settings_modal(f, app, root),
         ModalKind::Models => draw_models_modal(f, app, root),
+        ModalKind::Help => draw_help_modal(f, app, root),
+    }
+}
+
+fn draw_help_modal(f: &mut Frame, app: &App, root: Rect) {
+    let t = &app.theme;
+    let area = centered_rect(90, 22, root);
+    f.render_widget(Clear, area);
+
+    let title = format!(" Help & Commands ({}/{}) ", app.modal_idx + 1, SLASH_COMMANDS.len());
+    let hint = " ↑↓/Wheel browse · Enter run/insert · Esc close ";
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(t.accent())
+        .title(Span::styled(title, t.accent_bold()))
+        .title_bottom(Line::from(Span::styled(hint, t.dim())).alignment(Alignment::Right));
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let split = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(if inner.width >= 68 {
+            [Constraint::Percentage(46), Constraint::Percentage(54)]
+        } else {
+            [Constraint::Percentage(100), Constraint::Percentage(0)]
+        })
+        .split(inner);
+
+    let visible = split[0].height.saturating_sub(2) as usize;
+    let start = app
+        .modal_scroll
+        .min(SLASH_COMMANDS.len().saturating_sub(visible.max(1)));
+
+    let mut list_lines: Vec<Line> = vec![Line::from("")];
+    for (offset, (cmd, badge, _, _)) in SLASH_COMMANDS
+        .iter()
+        .skip(start)
+        .take(visible.max(1))
+        .enumerate()
+    {
+        let idx = start + offset;
+        let selected = idx == app.modal_idx;
+        let row_w = split[0].width.saturating_sub(11) as usize;
+        if selected {
+            list_lines.push(Line::from(vec![
+                Span::styled(" ▸ ", t.selected()),
+                Span::styled(format!("{cmd:<row_w$}"), t.selected()),
+                Span::styled(format!("[{badge}] "), t.selected_muted()),
+            ]));
+        } else {
+            let badge_style = if *badge == "RUN" { t.badge_run() } else { t.badge_arg() };
+            list_lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled(format!("{cmd:<row_w$}"), t.accent_bold()),
+                Span::styled(format!("[{badge}] "), badge_style),
+            ]));
+        }
+    }
+    f.render_widget(Paragraph::new(list_lines), split[0]);
+
+    if split[1].width >= 20 {
+        let (cmd, badge, _, runs_now) = SLASH_COMMANDS
+            .get(app.modal_idx)
+            .copied()
+            .unwrap_or(SLASH_COMMANDS[0]);
+        let (category, usage, detail) = help_detail(cmd);
+        let action_note = if runs_now {
+            "Enter executes immediately."
+        } else {
+            "Enter inserts into composer for arguments."
+        };
+        let detail_block = Block::default()
+            .borders(Borders::LEFT)
+            .border_style(t.accent_border());
+        let d_inner = detail_block.inner(split[1]);
+        f.render_widget(detail_block, split[1]);
+
+        let mut d_lines = vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(format!("  {cmd}  "), t.accent_bold()),
+                Span::styled(format!("[{badge}]"), if badge == "RUN" { t.badge_run() } else { t.badge_arg() }),
+            ]),
+            Line::styled(format!("  {category}"), t.dim()),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled("  Usage:  ", t.bold()),
+                Span::styled(usage, t.text()),
+            ]),
+            Line::from(""),
+            Line::styled(format!("  {detail}"), t.text()),
+            Line::from(""),
+            Line::styled(format!("  ▸ {action_note}"), t.accent()),
+            Line::from(""),
+            Line::styled("  Shortcuts", t.bold()),
+            Line::styled("  Wheel / PgUp / PgDn   scroll transcript", t.dim()),
+            Line::styled("  Alt+↑↓                scroll 1 line", t.dim()),
+            Line::styled("  Ctrl+G / Alt+End      top / bottom", t.dim()),
+            Line::styled("  Ctrl+O                fold/expand output", t.dim()),
+            Line::styled("  Ctrl+A/E/U/W          line edit", t.dim()),
+            Line::styled("  Esc                   stop stream / close", t.dim()),
+            Line::styled("  Ctrl+C ×2             quit", t.dim()),
+        ];
+        if d_inner.height < 18 {
+            d_lines.truncate(d_inner.height as usize);
+        }
+        f.render_widget(Paragraph::new(d_lines).wrap(Wrap { trim: false }), d_inner);
     }
 }
 
