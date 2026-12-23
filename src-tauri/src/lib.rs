@@ -245,6 +245,33 @@ fn cmd_delete_session(id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn cmd_window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn cmd_window_toggle_maximize(window: tauri::WebviewWindow) -> bool {
+    let is_max = window.is_maximized().unwrap_or(false);
+    if is_max {
+        let _ = window.unmaximize();
+        false
+    } else {
+        let _ = window.maximize();
+        true
+    }
+}
+
+#[tauri::command]
+fn cmd_window_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn cmd_window_start_dragging(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+#[tauri::command]
 async fn cmd_pick_local_folder() -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(|| {
         #[cfg(target_os = "windows")]
@@ -253,12 +280,35 @@ async fn cmd_pick_local_folder() -> Result<Option<String>, String> {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = 'Select a local repository folder to analyze in GRIS'
-$dlg.UseDescriptionForTitle = $true
-$dlg.ShowNewFolderButton = $false
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::Out.Write($dlg.SelectedPath)
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.FormBorderStyle = 'None'
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.StartPosition = 'CenterScreen'
+$owner.Opacity = 0
+
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Select a local repository folder'
+$dlg.ValidateNames = $false
+$dlg.CheckFileExists = $false
+$dlg.CheckPathExists = $true
+$dlg.FileName = 'Select this folder'
+$dlg.Filter = 'Folders|*.'
+
+try {
+  $owner.Show()
+  $owner.Activate()
+  if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+    $selected = [System.IO.Path]::GetDirectoryName($dlg.FileName)
+    if (-not [string]::IsNullOrWhiteSpace($selected)) {
+      [Console]::Out.Write($selected)
+    }
+  }
+} finally {
+  $dlg.Dispose()
+  $owner.Close()
+  $owner.Dispose()
 }
 "#;
             let output = std::process::Command::new("powershell.exe")
@@ -266,6 +316,13 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .map_err(|e| format!("Failed to open folder picker: {}", e))?;
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                if !err.is_empty() {
+                    append_log_line("ERROR", &format!("Folder picker failed: {}", err));
+                    return Err(format!("Folder picker failed: {}", err));
+                }
+            }
             let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if selected.is_empty() {
                 Ok(None)
@@ -636,6 +693,10 @@ pub fn run() {
             cmd_list_sessions,
             cmd_get_session,
             cmd_delete_session,
+            cmd_window_minimize,
+            cmd_window_toggle_maximize,
+            cmd_window_close,
+            cmd_window_start_dragging,
             cmd_pick_local_folder,
             cmd_analyze_repo,
             cmd_chat,

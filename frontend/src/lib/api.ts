@@ -72,9 +72,12 @@ export interface SaveConfigInput {
 }
 
 export interface RustHealthStats {
-  ok: boolean;
-  total_sessions: number;
+  status: string;
+  session_count: number;
+  complete_count: number;
   db_path: string;
+  db_size_kb: number;
+  disk_free_gb: number;
 }
 
 interface RustSessionRecord {

@@ -11,6 +11,7 @@ import {
 } from '@primer/octicons-react';
 import { Button } from '@/components/ui/button';
 import { GrisLogo } from '@/components/ui/gris-logo';
+import { isTauriRuntime, tauriInvoke } from '@/lib/api';
 
 interface TopbarProps {
   activeTab: string;
@@ -34,43 +35,66 @@ export const Topbar: React.FC<TopbarProps> = ({
   onToggleTheme,
 }) => {
   const [maximized, setMaximized] = useState(false);
-  const desktopBridge = typeof window !== 'undefined' ? (window as any).grisDesktop : null;
 
-  const handleMinimize = () => {
-    if (desktopBridge?.minimize) {
-      desktopBridge.minimize();
-    } else if (typeof window !== 'undefined') {
-      (document.activeElement as HTMLElement)?.blur();
+  const handleMinimize = async () => {
+    if (isTauriRuntime()) {
+      await tauriInvoke('cmd_window_minimize').catch(() => {});
+      return;
     }
+    (window as any).grisDesktop?.minimize?.();
   };
 
-  const handleMaximize = () => {
-    if (desktopBridge?.toggleMaximize) {
-      desktopBridge.toggleMaximize();
+  const handleMaximize = async () => {
+    if (isTauriRuntime()) {
+      const next = await tauriInvoke<boolean>('cmd_window_toggle_maximize').catch(() => !maximized);
+      setMaximized(Boolean(next));
+      return;
+    }
+    const bridge = (window as any).grisDesktop;
+    if (bridge?.toggleMaximize) {
+      bridge.toggleMaximize();
       setMaximized((prev) => !prev);
       return;
     }
-    if (typeof window !== 'undefined') {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
-        setMaximized(true);
-      } else {
-        document.exitFullscreen().catch(() => {});
-        setMaximized(false);
-      }
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+      setMaximized(true);
+    } else {
+      document.exitFullscreen().catch(() => {});
+      setMaximized(false);
     }
   };
 
-  const handleClose = () => {
-    if (desktopBridge?.close) {
-      desktopBridge.close();
-    } else if (typeof window !== 'undefined') {
-      try { window.close(); } catch {}
+  const handleClose = async () => {
+    if (isTauriRuntime()) {
+      await tauriInvoke('cmd_window_close').catch(() => {});
+      return;
+    }
+    const bridge = (window as any).grisDesktop;
+    if (bridge?.close) {
+      bridge.close();
+      return;
+    }
+    try { window.close(); } catch {}
+  };
+
+  const handleDragStart = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.gris-no-drag')) return;
+    if (e.detail === 2) {
+      handleMaximize();
+      return;
+    }
+    if (isTauriRuntime()) {
+      tauriInvoke('cmd_window_start_dragging').catch(() => {});
     }
   };
 
   return (
-    <header className="gris-drag-region col-span-full flex h-10 items-center justify-between border-b border-border bg-background px-3 select-none">
+    <header
+      onMouseDown={handleDragStart}
+      className="gris-drag-region col-span-full flex h-10 items-center justify-between border-b border-border bg-background px-3 select-none"
+    >
       {/* Left: Brand Mark & Breadcrumb */}
       <div className="flex items-center gap-2 min-w-0">
         <div className="flex items-center gap-2 pr-1">
@@ -115,6 +139,7 @@ export const Topbar: React.FC<TopbarProps> = ({
             type="button"
             onClick={handleMinimize}
             className="inline-flex h-6.5 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            aria-label="Minimize window"
             title="Minimize"
           >
             <DashIcon size={12} />
@@ -123,6 +148,7 @@ export const Topbar: React.FC<TopbarProps> = ({
             type="button"
             onClick={handleMaximize}
             className="inline-flex h-6.5 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+            aria-label={maximized ? 'Restore window' : 'Maximize window'}
             title={maximized ? 'Restore' : 'Maximize'}
           >
             {maximized ? <ScreenNormalIcon size={11} /> : <ScreenFullIcon size={11} />}
@@ -131,6 +157,7 @@ export const Topbar: React.FC<TopbarProps> = ({
             type="button"
             onClick={handleClose}
             className="inline-flex h-6.5 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-destructive hover:text-white cursor-pointer"
+            aria-label="Close window"
             title="Close"
           >
             <XIcon size={12} />
