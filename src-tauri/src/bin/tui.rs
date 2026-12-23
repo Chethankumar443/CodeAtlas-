@@ -2,11 +2,14 @@ use codeatlas_lib::{
     analyzer, code_graph, config,
     database::{self, HealthStats, SessionRecord},
     diff_audit::{self, BlastRadiusReport},
-    export, updater,
+    export, llm, updater,
 };
 use crossterm::{
     cursor::{Hide, Show},
-    event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
+        EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -36,7 +39,7 @@ const BANNER: [&str; 5] = [
 ];
 
 // (command, type_badge, description, runs_immediately)
-const SLASH_COMMANDS: [(&str, &str, &str, bool); 15] = [
+const SLASH_COMMANDS: [(&str, &str, &str, bool); 19] = [
     ("/analyze", "ARG", "Index local folder or GitHub URL", false),
     ("/repos", "RUN", "List locally indexed repositories", true),
     ("/use", "ARG", "Switch active repository (<id|name>)", false),
@@ -47,12 +50,32 @@ const SLASH_COMMANDS: [(&str, &str, &str, bool); 15] = [
     ("/audit", "RUN", "Offline git blast-radius & license risk", true),
     ("/export", "ARG", "Export spec + Redaction Certificate", false),
     ("/delete", "ARG", "Delete session with inline [y/N]", false),
+    ("/connect", "RUN", "Connect provider & save API key", true),
+    ("/settings", "RUN", "Provider, keys, limits & MCP config", true),
+    ("/models", "RUN", "Fetch & pick active LLM model", true),
+    ("/mcp", "RUN", "Show local stdio MCP server config", true),
     ("/status", "RUN", "SQLite, config, model & keyring health", true),
     ("/update", "RUN", "Check GitHub Releases for updates", true),
     ("/clear", "RUN", "Clear stream & restore banner", true),
     ("/help", "RUN", "Show commands & keyboard shortcuts", true),
     ("/quit", "RUN", "Exit CodeAtlas", true),
 ];
+
+const PROVIDERS: [&str; 11] = [
+    "OpenAI",
+    "OpenRouter",
+    "Groq",
+    "Gemini",
+    "DeepSeek",
+    "xAI",
+    "HuggingFace",
+    "Fireworks",
+    "Together",
+    "Anthropic",
+    "Ollama",
+];
+
+const SPEND_ACTIONS: [&str; 2] = ["warn", "block"];
 
 const EXPORT_FORMATS: [&str; 5] = ["agents_md", "cursorrules", "claude_md", "markdown", "pdf"];
 const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
@@ -231,21 +254,72 @@ enum PopupKind {
     FileAt,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModalKind {
+    None,
+    Settings,
+    Models,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Keys,
+    Model,
+    Limits,
+    Mcp,
+}
+
+impl SettingsTab {
+    fn next(self) -> Self {
+        match self {
+            Self::Keys => Self::Model,
+            Self::Model => Self::Limits,
+            Self::Limits => Self::Mcp,
+            Self::Mcp => Self::Keys,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Keys => Self::Mcp,
+            Self::Model => Self::Keys,
+            Self::Limits => Self::Model,
+            Self::Mcp => Self::Limits,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct EditField {
+    label: String,
+    key: &'static str,
+    value: String,
+    masked: bool,
+}
+
 enum WorkerMsg {
     AnalyzeDone(Result<(i64, Vec<StyledLine>), String>),
     AuditDone(Result<BlastRadiusReport, String>),
     ShellDone(Result<Vec<StyledLine>, String>),
     UpdateDone(Result<String, String>),
+    ModelsLoaded(Result<Vec<llm::ModelInfo>, String>),
+    ConnTested(Result<String, String>),
 }
 
-/// Panic-safe terminal guard: restores raw mode, alt-screen, and cursor.
+/// Panic-safe terminal guard: restores raw mode, alt-screen, mouse, paste, and cursor.
 struct TerminalGuard;
 
 impl TerminalGuard {
     fn enter() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<Stdout>>> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            Hide,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        )?;
         let backend = ratatui::backend::CrosstermBackend::new(stdout);
         Terminal::new(backend)
     }
@@ -254,12 +328,19 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), DisableBracketedPaste, Show, LeaveAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste,
+            Show,
+            LeaveAlternateScreen
+        );
     }
 }
 
 struct App {
     theme: Theme,
+    cfg: config::AppConfig,
     sessions: Vec<SessionRecord>,
     active_session_id: Option<i64>,
     file_cache: Vec<String>,
@@ -267,6 +348,8 @@ struct App {
 
     stream: Vec<StreamBlock>,
     scroll_offset: u16,
+    max_scroll: u16,
+    viewport_height: u16,
 
     input: String,
     cursor: usize, // char index within `input`
@@ -276,6 +359,15 @@ struct App {
     popup_idx: usize,
     popup_scroll: usize,
     pending_delete: Option<(i64, String)>,
+
+    modal: ModalKind,
+    settings_tab: SettingsTab,
+    modal_idx: usize,
+    modal_scroll: usize,
+    edit_field: Option<EditField>,
+    modal_note: Option<(String, LineTone)>,
+    models_list: Vec<llm::ModelInfo>,
+    models_filter: String,
 
     status_note: String,
     status_tone: LineTone,
@@ -295,12 +387,15 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             theme: Theme::detect(),
+            cfg: config::load_config(),
             sessions: Vec::new(),
             active_session_id: None,
             file_cache: Vec::new(),
             health: None,
             stream: Vec::new(),
             scroll_offset: 0,
+            max_scroll: 0,
+            viewport_height: 12,
             input: String::new(),
             cursor: 0,
             history: load_history(),
@@ -308,6 +403,14 @@ impl App {
             popup_idx: 0,
             popup_scroll: 0,
             pending_delete: None,
+            modal: ModalKind::None,
+            settings_tab: SettingsTab::Keys,
+            modal_idx: 0,
+            modal_scroll: 0,
+            edit_field: None,
+            modal_note: None,
+            models_list: Vec::new(),
+            models_filter: String::new(),
             status_note: String::from("ready"),
             status_tone: LineTone::Dim,
             update_badge: None,
@@ -586,6 +689,10 @@ impl App {
             "audit" | "risk" => self.spawn_audit(),
             "export" => self.run_export(arg),
             "delete" | "rm" => self.prompt_delete(arg),
+            "connect" | "auth" | "keys" => self.open_settings(SettingsTab::Keys),
+            "settings" | "config" => self.open_settings(SettingsTab::Keys),
+            "models" | "model" => self.open_models(),
+            "mcp" => self.run_mcp(),
             "status" => self.run_status(),
             "update" => self.spawn_update_check(),
             "clear" => {
@@ -868,7 +975,7 @@ impl App {
         }
         lines.push(StyledLine::new("", LineTone::Dim));
         lines.push(StyledLine::new(
-            "  Shortcuts:  Tab complete · ←→ edit · @file#line · ! cmd · Ctrl+O fold · PgUp/PgDn scroll · Esc×2 clear · Ctrl+C×2 quit",
+            "  Shortcuts:  Tab complete · ←→ edit · @file#line · ! cmd · Ctrl+O fold · Wheel/PgUp/PgDn scroll · Alt+↑↓ line · Ctrl+G top · Alt+End bottom · Ctrl+C×2 quit",
             LineTone::Dim,
         ));
         self.push_block(StreamBlock::plain(lines));
@@ -1084,6 +1191,36 @@ impl App {
                     Ok(_) => self.update_badge = None,
                     Err(_) => {}
                 },
+                WorkerMsg::ModelsLoaded(res) => {
+                    self.busy = false;
+                    match res {
+                        Ok(list) => {
+                            let count = list.len();
+                            self.models_list = list;
+                            self.modal_idx = 0;
+                            self.modal_scroll = 0;
+                            self.modal_note = Some((format!("Fetched {count} models."), LineTone::Accent));
+                            self.set_status(format!("{count} models loaded"), LineTone::Dim);
+                        }
+                        Err(e) => {
+                            self.modal_note = Some((format!("[ERR] {e}"), LineTone::Err));
+                            self.set_status("model fetch failed", LineTone::Err);
+                        }
+                    }
+                }
+                WorkerMsg::ConnTested(res) => {
+                    self.busy = false;
+                    match res {
+                        Ok(msg) => {
+                            self.modal_note = Some((format!("[OK] {msg}"), LineTone::Accent));
+                            self.set_status("connected", LineTone::Accent);
+                        }
+                        Err(e) => {
+                            self.modal_note = Some((format!("[ERR] {e}"), LineTone::Err));
+                            self.set_status("connection failed", LineTone::Err);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1096,7 +1233,421 @@ impl App {
         }
     }
 
+    fn scroll_up(&mut self, lines: u16) {
+        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(self.max_scroll);
+    }
+
+    fn scroll_down(&mut self, lines: u16) {
+        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+    }
+
+    fn scroll_top(&mut self) {
+        self.scroll_offset = self.max_scroll;
+    }
+
+    fn scroll_bottom(&mut self) {
+        self.scroll_offset = 0;
+    }
+
+    fn open_settings(&mut self, tab: SettingsTab) {
+        self.cfg = config::load_config();
+        self.modal = ModalKind::Settings;
+        self.settings_tab = tab;
+        self.modal_idx = 0;
+        self.modal_scroll = 0;
+        self.edit_field = None;
+        self.modal_note = None;
+    }
+
+    fn open_models(&mut self) {
+        self.cfg = config::load_config();
+        self.modal = ModalKind::Models;
+        self.modal_idx = 0;
+        self.modal_scroll = 0;
+        self.models_filter.clear();
+        self.edit_field = None;
+        self.modal_note = None;
+        if self.models_list.is_empty() {
+            self.spawn_fetch_models();
+        }
+    }
+
+    fn filtered_models(&self) -> Vec<&llm::ModelInfo> {
+        let q = self.models_filter.trim().to_lowercase();
+        self.models_list
+            .iter()
+            .filter(|m| q.is_empty() || m.id.to_lowercase().contains(&q) || m.name.to_lowercase().contains(&q))
+            .collect()
+    }
+
+    fn cycle_provider(&mut self, dir: i32) {
+        let cur = PROVIDERS
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(&self.cfg.provider_preset))
+            .unwrap_or(0) as i32;
+        let len = PROVIDERS.len() as i32;
+        let next = (cur + dir).rem_euclid(len) as usize;
+        let preset = PROVIDERS[next];
+        self.cfg.provider_preset = preset.to_string();
+        if let Some(url) = config::provider_base_url(preset) {
+            self.cfg.base_url = url.to_string();
+        }
+        match config::save_config(&self.cfg) {
+            Ok(()) => {
+                self.modal_note = Some((format!("Provider set to {preset}"), LineTone::Accent));
+            }
+            Err(e) => {
+                self.modal_note = Some((format!("[ERR] {e}"), LineTone::Err));
+            }
+        }
+    }
+
+    fn spawn_fetch_models(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.modal_note = Some(("Fetching models…".to_string(), LineTone::Dim));
+        self.set_status("fetching models", LineTone::Accent);
+        let url = self.cfg.base_url.clone();
+        let key = config::get_api_key();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = tokio::runtime::Runtime::new()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(llm::fetch_models(&url, key.as_deref())));
+            let _ = tx.send(WorkerMsg::ModelsLoaded(res));
+        });
+    }
+
+    fn spawn_test_connection(&mut self) {
+        if self.busy {
+            return;
+        }
+        let model = self.cfg.model_id.clone();
+        let url = self.cfg.base_url.clone();
+        let key = config::get_api_key();
+        if model.trim().is_empty() {
+            self.modal_note = Some(("[WARN] Choose a model first.".to_string(), LineTone::Warn));
+            return;
+        }
+        let is_local = url.contains("localhost") || url.contains("127.0.0.1");
+        if !is_local && key.as_deref().unwrap_or("").is_empty() {
+            self.modal_note = Some(("[WARN] Set an API key first.".to_string(), LineTone::Warn));
+            return;
+        }
+        self.busy = true;
+        self.modal_note = Some((format!("Testing {model}…"), LineTone::Dim));
+        self.set_status("testing connection", LineTone::Accent);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = tokio::runtime::Runtime::new()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| {
+                    rt.block_on(llm::generate_completion(
+                        &url,
+                        key.as_deref(),
+                        &model,
+                        vec![llm::ChatMessage {
+                            role: "user".into(),
+                            content: "Reply with OK".into(),
+                        }],
+                    ))
+                    .map(|_| format!("Connected to {model} cleanly."))
+                });
+            let _ = tx.send(WorkerMsg::ConnTested(res));
+        });
+    }
+
+    fn handle_modal_scroll(&mut self, up: bool) {
+        let len = match self.modal {
+            ModalKind::Settings => settings_rows(self).len(),
+            ModalKind::Models => self.filtered_models().len(),
+            ModalKind::None => return,
+        };
+        if len == 0 {
+            return;
+        }
+        if up {
+            self.modal_idx = self.modal_idx.saturating_sub(1);
+        } else {
+            self.modal_idx = (self.modal_idx + 1).min(len - 1);
+        }
+        if self.modal == ModalKind::Models {
+            let visible = 12usize;
+            if self.modal_idx < self.modal_scroll {
+                self.modal_scroll = self.modal_idx;
+            } else if self.modal_idx >= self.modal_scroll + visible {
+                self.modal_scroll = self.modal_idx + 1 - visible;
+            }
+        }
+    }
+
+    fn commit_edit_field(&mut self) {
+        let Some(field) = self.edit_field.take() else {
+            return;
+        };
+        let val = field.value.trim().to_string();
+        let res: Result<String, String> = match field.key {
+            "api_key" => config::set_api_key(&val).map(|_| {
+                self.cfg = config::load_config();
+                if val.is_empty() {
+                    "API key cleared from OS Keyring.".to_string()
+                } else {
+                    "API key saved to OS Keyring.".to_string()
+                }
+            }),
+            "github_token" => config::set_github_token(&val).map(|_| {
+                self.cfg = config::load_config();
+                if val.is_empty() {
+                    "GitHub token cleared from OS Keyring.".to_string()
+                } else {
+                    "GitHub token saved to OS Keyring.".to_string()
+                }
+            }),
+            "base_url" => {
+                self.cfg.base_url = val;
+                config::save_config(&self.cfg).map(|_| "Base URL updated.".to_string())
+            }
+            "model_id" => {
+                self.cfg.model_id = val;
+                config::save_config(&self.cfg).map(|_| "Active model updated.".to_string())
+            }
+            "daily_limit" => match val.parse::<f64>() {
+                Ok(n) if n >= 0.0 => {
+                    self.cfg.daily_spend_limit_usd = n;
+                    config::save_config(&self.cfg).map(|_| format!("Daily limit set to ${n:.2}."))
+                }
+                _ => Err("Enter a non-negative number (e.g. 5.00).".to_string()),
+            },
+            "monthly_limit" => match val.parse::<f64>() {
+                Ok(n) if n >= 0.0 => {
+                    self.cfg.monthly_spend_limit_usd = n;
+                    config::save_config(&self.cfg).map(|_| format!("Monthly limit set to ${n:.2}."))
+                }
+                _ => Err("Enter a non-negative number (e.g. 50.00).".to_string()),
+            },
+            "export_dir" => {
+                self.cfg.export_dir = val;
+                config::save_config(&self.cfg).map(|_| "Export directory updated.".to_string())
+            }
+            _ => Ok(String::new()),
+        };
+        match res {
+            Ok(msg) if !msg.is_empty() => self.modal_note = Some((format!("[OK] {msg}"), LineTone::Accent)),
+            Err(e) => self.modal_note = Some((format!("[ERR] {e}"), LineTone::Err)),
+            _ => {}
+        }
+    }
+
+    fn handle_modal_key(&mut self, code: KeyCode, _modifiers: KeyModifiers) {
+        if self.edit_field.is_some() {
+            match code {
+                KeyCode::Esc => {
+                    self.edit_field = None;
+                    self.modal_note = Some(("Edit canceled.".to_string(), LineTone::Dim));
+                }
+                KeyCode::Enter => self.commit_edit_field(),
+                KeyCode::Backspace => {
+                    if let Some(ref mut field) = self.edit_field {
+                        field.value.pop();
+                    }
+                }
+                KeyCode::Char(c) => {
+                    if let Some(ref mut field) = self.edit_field {
+                        field.value.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if self.modal == ModalKind::Models {
+            let filtered_ids: Vec<String> = self
+                .filtered_models()
+                .into_iter()
+                .map(|m| m.id.clone())
+                .collect();
+            match code {
+                KeyCode::Esc => self.modal = ModalKind::None,
+                KeyCode::Up => self.handle_modal_scroll(true),
+                KeyCode::Down => self.handle_modal_scroll(false),
+                KeyCode::Char('r') if self.models_filter.is_empty() => self.spawn_fetch_models(),
+                KeyCode::Backspace => {
+                    self.models_filter.pop();
+                    self.modal_idx = 0;
+                    self.modal_scroll = 0;
+                }
+                KeyCode::Enter => {
+                    if let Some(id) = filtered_ids.get(self.modal_idx) {
+                        self.cfg.model_id = id.clone();
+                        match config::save_config(&self.cfg) {
+                            Ok(()) => {
+                                self.push_line(
+                                    format!("  [OK] active model set to {id}"),
+                                    LineTone::Accent,
+                                );
+                                self.set_status(format!("model: {id}"), LineTone::Dim);
+                            }
+                            Err(e) => self.push_line(format!("  [ERR] {e}"), LineTone::Err),
+                        }
+                        self.modal = ModalKind::None;
+                    }
+                }
+                KeyCode::Char(c) => {
+                    self.models_filter.push(c);
+                    self.modal_idx = 0;
+                    self.modal_scroll = 0;
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // ModalKind::Settings
+        let row_count = settings_rows(self).len();
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => self.modal = ModalKind::None,
+            KeyCode::Tab => {
+                self.settings_tab = self.settings_tab.next();
+                self.modal_idx = 0;
+                self.modal_note = None;
+            }
+            KeyCode::BackTab => {
+                self.settings_tab = self.settings_tab.prev();
+                self.modal_idx = 0;
+                self.modal_note = None;
+            }
+            KeyCode::Char('1') => {
+                self.settings_tab = SettingsTab::Keys;
+                self.modal_idx = 0;
+                self.modal_note = None;
+            }
+            KeyCode::Char('2') => {
+                self.settings_tab = SettingsTab::Model;
+                self.modal_idx = 0;
+                self.modal_note = None;
+            }
+            KeyCode::Char('3') => {
+                self.settings_tab = SettingsTab::Limits;
+                self.modal_idx = 0;
+                self.modal_note = None;
+            }
+            KeyCode::Char('4') => {
+                self.settings_tab = SettingsTab::Mcp;
+                self.modal_idx = 0;
+                self.modal_note = None;
+            }
+            KeyCode::Up if row_count > 0 => {
+                self.modal_idx = (self.modal_idx + row_count - 1) % row_count;
+            }
+            KeyCode::Down if row_count > 0 => {
+                self.modal_idx = (self.modal_idx + 1) % row_count;
+            }
+            KeyCode::Left if self.settings_tab == SettingsTab::Keys && self.modal_idx == 0 => {
+                self.cycle_provider(-1);
+            }
+            KeyCode::Right if self.settings_tab == SettingsTab::Keys && self.modal_idx == 0 => {
+                self.cycle_provider(1);
+            }
+            KeyCode::Char('t') => self.spawn_test_connection(),
+            KeyCode::Enter => match (self.settings_tab, self.modal_idx) {
+                (SettingsTab::Keys, 0) => self.cycle_provider(1),
+                (SettingsTab::Keys, 1) => {
+                    self.edit_field = Some(EditField {
+                        label: "Base URL".to_string(),
+                        key: "base_url",
+                        value: self.cfg.base_url.clone(),
+                        masked: false,
+                    });
+                }
+                (SettingsTab::Keys, 2) => {
+                    self.edit_field = Some(EditField {
+                        label: "API Key".to_string(),
+                        key: "api_key",
+                        value: String::new(),
+                        masked: true,
+                    });
+                }
+                (SettingsTab::Keys, 3) => {
+                    self.edit_field = Some(EditField {
+                        label: "GitHub Token".to_string(),
+                        key: "github_token",
+                        value: String::new(),
+                        masked: true,
+                    });
+                }
+                (SettingsTab::Model, 0) => {
+                    self.edit_field = Some(EditField {
+                        label: "Model ID".to_string(),
+                        key: "model_id",
+                        value: self.cfg.model_id.clone(),
+                        masked: false,
+                    });
+                }
+                (SettingsTab::Model, 1) => self.open_models(),
+                (SettingsTab::Model, 2) => self.spawn_test_connection(),
+                (SettingsTab::Limits, 0) => {
+                    self.edit_field = Some(EditField {
+                        label: "Daily ($)".to_string(),
+                        key: "daily_limit",
+                        value: format!("{:.2}", self.cfg.daily_spend_limit_usd),
+                        masked: false,
+                    });
+                }
+                (SettingsTab::Limits, 1) => {
+                    self.edit_field = Some(EditField {
+                        label: "Monthly ($)".to_string(),
+                        key: "monthly_limit",
+                        value: format!("{:.2}", self.cfg.monthly_spend_limit_usd),
+                        masked: false,
+                    });
+                }
+                (SettingsTab::Limits, 2) => {
+                    let next = if self.cfg.spend_limit_action == SPEND_ACTIONS[0] {
+                        SPEND_ACTIONS[1]
+                    } else {
+                        SPEND_ACTIONS[0]
+                    };
+                    self.cfg.spend_limit_action = next.to_string();
+                    let _ = config::save_config(&self.cfg);
+                    self.modal_note = Some((format!("Spend limit action set to '{next}'."), LineTone::Accent));
+                }
+                (SettingsTab::Limits, 3) => {
+                    self.edit_field = Some(EditField {
+                        label: "Export Dir".to_string(),
+                        key: "export_dir",
+                        value: self.cfg.export_dir.clone(),
+                        masked: false,
+                    });
+                }
+                (SettingsTab::Mcp, _) => {
+                    self.run_mcp();
+                    self.modal = ModalKind::None;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn run_mcp(&mut self) {
+        let mut lines = vec![
+            StyledLine::new("  Local stdio MCP server config (add to Cursor / Claude Desktop / Windsurf):", LineTone::Bold),
+            StyledLine::new("", LineTone::Dim),
+        ];
+        for l in mcp_config_json().lines() {
+            lines.push(StyledLine::new(format!("    {l}"), LineTone::Normal));
+        }
+        self.push_block(StreamBlock::plain(lines));
+    }
+
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        if self.modal != ModalKind::None {
+            self.handle_modal_key(code, modifiers);
+            return;
+        }
         if modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c')) {
             let now = Instant::now();
             if self
@@ -1212,10 +1763,20 @@ impl App {
                 self.popup_idx = (self.popup_idx + 1) % popup_len;
                 self.sync_popup_scroll(popup_len);
             }
+            KeyCode::Up if modifiers.contains(KeyModifiers::ALT) => self.scroll_up(1),
+            KeyCode::Down if modifiers.contains(KeyModifiers::ALT) => self.scroll_down(1),
+            KeyCode::End if modifiers.contains(KeyModifiers::ALT) => self.scroll_bottom(),
+            KeyCode::Char('g') if modifiers.contains(KeyModifiers::CONTROL) => self.scroll_top(),
             KeyCode::Up => self.history_prev(),
             KeyCode::Down => self.history_next(),
-            KeyCode::PageUp => self.scroll_offset = self.scroll_offset.saturating_add(10),
-            KeyCode::PageDown => self.scroll_offset = self.scroll_offset.saturating_sub(10),
+            KeyCode::PageUp => {
+                let step = self.viewport_height.saturating_sub(2).max(5);
+                self.scroll_up(step);
+            }
+            KeyCode::PageDown => {
+                let step = self.viewport_height.saturating_sub(2).max(5);
+                self.scroll_down(step);
+            }
             KeyCode::Enter => {
                 if self.active_popup() == PopupKind::Slash
                     && !self.input.contains(' ')
@@ -1377,7 +1938,55 @@ fn sanitize_paste(text: &str) -> String {
     out.trim_end().to_string()
 }
 
-fn draw(f: &mut Frame, app: &App) {
+fn settings_rows(app: &App) -> Vec<(&'static str, String)> {
+    match app.settings_tab {
+        SettingsTab::Keys => {
+            let key_state = if app.cfg.has_api_key {
+                "•••••••• (saved in OS Keyring)".to_string()
+            } else {
+                "not set (Enter to add)".to_string()
+            };
+            let gh_state = if app.cfg.has_github_token {
+                "•••••••• (saved in OS Keyring)".to_string()
+            } else {
+                "not set (Enter to add)".to_string()
+            };
+            vec![
+                ("Provider", format!("{}  (←→ or Enter to cycle)", app.cfg.provider_preset)),
+                ("Base URL", app.cfg.base_url.clone()),
+                ("API Key", key_state),
+                ("GitHub Token", gh_state),
+            ]
+        }
+        SettingsTab::Model => vec![
+            ("Active Model", app.cfg.model_id.clone()),
+            ("Fetch Models", "Enter to open /models picker".to_string()),
+            ("Test Connection", "Enter (or press t) to verify".to_string()),
+        ],
+        SettingsTab::Limits => vec![
+            ("Daily Limit ($)", format!("{:.2}", app.cfg.daily_spend_limit_usd)),
+            ("Monthly ($)", format!("{:.2}", app.cfg.monthly_spend_limit_usd)),
+            ("On Limit", format!("{}  (Enter to toggle)", app.cfg.spend_limit_action)),
+            ("Export Dir", app.cfg.export_dir.clone()),
+        ],
+        SettingsTab::Mcp => vec![
+            ("Mode", "stdio JSON-RPC 2.0 (`codeatlas mcp`)".to_string()),
+            ("Print Config", "Enter to write snippet to stream".to_string()),
+        ],
+    }
+}
+
+fn mcp_config_json() -> String {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(|s| s.replace('\\', "\\\\")))
+        .unwrap_or_else(|| "codeatlas".to_string());
+    format!(
+        "{{\n  \"mcpServers\": {{\n    \"codeatlas\": {{\n      \"command\": \"{exe}\",\n      \"args\": [\"mcp\"]\n    }}\n  }}\n}}"
+    )
+}
+
+fn draw(f: &mut Frame, app: &mut App) {
     let root = f.area();
     if root.width < 42 || root.height < 10 {
         f.render_widget(
@@ -1398,6 +2007,8 @@ fn draw(f: &mut Frame, app: &App) {
 
     let content_col = centered_column(96, shell[0]);
     if app.stream.is_empty() {
+        app.max_scroll = 0;
+        app.viewport_height = content_col.height;
         draw_banner(f, app, content_col);
     } else {
         draw_stream(f, app, content_col);
@@ -1408,9 +2019,13 @@ fn draw(f: &mut Frame, app: &App) {
     draw_footer(f, app, shell[2]);
 
     // Centered, rounded floating slash / @ popup above the composer
-    let popup_kind = app.active_popup();
-    if popup_kind != PopupKind::None {
-        draw_centered_popup(f, app, popup_kind, composer_col);
+    if app.modal == ModalKind::None {
+        let popup_kind = app.active_popup();
+        if popup_kind != PopupKind::None {
+            draw_centered_popup(f, app, popup_kind, composer_col);
+        }
+    } else {
+        draw_modal(f, app, root);
     }
 }
 
@@ -1444,10 +2059,10 @@ fn draw_banner(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(vec![
         Span::styled("/analyze .", t.accent_bold()),
         Span::styled(" index   ", t.dim()),
-        Span::styled("/repos", t.accent_bold()),
-        Span::styled(" switch   ", t.dim()),
-        Span::styled("/search", t.accent_bold()),
-        Span::styled(" symbols   ", t.dim()),
+        Span::styled("/connect", t.accent_bold()),
+        Span::styled(" api key   ", t.dim()),
+        Span::styled("/settings", t.accent_bold()),
+        Span::styled(" config   ", t.dim()),
         Span::styled("/help", t.accent_bold()),
         Span::styled(" commands", t.dim()),
     ]));
@@ -1455,38 +2070,87 @@ fn draw_banner(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), v[1]);
 }
 
-fn draw_stream(f: &mut Frame, app: &App, area: Rect) {
-    let t = &app.theme;
+fn wrapped_row_count(text: &str, width: usize) -> u16 {
+    if width == 0 {
+        return 1;
+    }
+    let len = text.chars().count();
+    if len == 0 {
+        1
+    } else {
+        len.div_ceil(width) as u16
+    }
+}
+
+fn draw_stream(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let content_w = area.width.saturating_sub(2).max(1);
     let mut rendered: Vec<Line> = Vec::new();
+    let mut visual_rows: u16 = 1;
     rendered.push(Line::from(""));
 
     for block in &app.stream {
         if block.collapsed {
             for sl in block.lines.iter().take(COLLAPSE_PREVIEW_LINES) {
-                rendered.push(Line::styled(sl.text.clone(), style_for_tone(t, sl.tone)));
+                visual_rows = visual_rows.saturating_add(wrapped_row_count(&sl.text, content_w as usize));
+                rendered.push(Line::styled(sl.text.clone(), style_for_tone(&t, sl.tone)));
             }
             let hidden = block.lines.len().saturating_sub(COLLAPSE_PREVIEW_LINES);
-            rendered.push(Line::styled(
-                format!("  … {hidden} more lines (Ctrl+O to expand)"),
-                t.dim(),
-            ));
+            let hint = format!("  … {hidden} more lines (Ctrl+O to expand)");
+            visual_rows = visual_rows.saturating_add(wrapped_row_count(&hint, content_w as usize));
+            rendered.push(Line::styled(hint, t.dim()));
         } else {
             for sl in &block.lines {
-                rendered.push(Line::styled(sl.text.clone(), style_for_tone(t, sl.tone)));
+                visual_rows = visual_rows.saturating_add(wrapped_row_count(&sl.text, content_w as usize));
+                rendered.push(Line::styled(sl.text.clone(), style_for_tone(&t, sl.tone)));
             }
         }
+        visual_rows = visual_rows.saturating_add(1);
         rendered.push(Line::from(""));
     }
 
-    let total = rendered.len() as u16;
-    let view_h = area.height;
-    let max_scroll = total.saturating_sub(view_h);
-    let scroll_top = max_scroll.saturating_sub(app.scroll_offset.min(max_scroll));
+    let view_h = area.height.max(1);
+    let max_scroll = visual_rows.saturating_sub(view_h);
+    app.max_scroll = max_scroll;
+    app.viewport_height = view_h;
+    app.scroll_offset = app.scroll_offset.min(max_scroll);
+    let scroll_top = max_scroll.saturating_sub(app.scroll_offset);
+
+    let has_overflow = max_scroll > 0;
+    let text_area = if has_overflow {
+        Rect::new(area.x, area.y, area.width.saturating_sub(2), area.height)
+    } else {
+        area
+    };
 
     let para = Paragraph::new(rendered)
         .scroll((scroll_top, 0))
         .wrap(Wrap { trim: false });
-    f.render_widget(para, area);
+    f.render_widget(para, text_area);
+
+    if has_overflow && area.width >= 4 {
+        let bar_x = area.x + area.width.saturating_sub(1);
+        let track_h = view_h as usize;
+        let thumb_h = ((view_h as f32 / visual_rows.max(1) as f32) * track_h as f32)
+            .round()
+            .clamp(1.0, track_h as f32) as usize;
+        let max_thumb_pos = track_h.saturating_sub(thumb_h);
+        let progress = scroll_top as f32 / max_scroll.max(1) as f32;
+        let thumb_start = (progress * max_thumb_pos as f32).round() as usize;
+
+        for row in 0..track_h {
+            let is_thumb = row >= thumb_start && row < thumb_start + thumb_h;
+            let (glyph, style) = if is_thumb {
+                ("┃", t.accent())
+            } else {
+                ("│", t.accent_border())
+            };
+            f.render_widget(
+                Paragraph::new(Span::styled(glyph, style)),
+                Rect::new(bar_x, area.y + row as u16, 1, 1),
+            );
+        }
+    }
 }
 
 fn draw_centered_popup(f: &mut Frame, app: &App, kind: PopupKind, composer: Rect) {
@@ -1620,10 +2284,12 @@ fn draw_composer(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
-    let hint_text = if area.width >= 92 {
-        "/ commands · @ file · Ctrl+O fold · Ctrl+C×2 quit "
+    let hint_text = if app.modal != ModalKind::None {
+        "↑↓ · Enter edit · Tab tab · Esc close "
+    } else if area.width >= 96 {
+        "/ cmds · @ file · Ctrl+O fold · PgUp/Wheel scroll · Ctrl+C×2 quit "
     } else {
-        "/ cmds · @ file · Ctrl+C×2 quit "
+        "/ cmds · @ file · Wheel scroll · Ctrl+C×2 quit "
     };
     let right_w = (hint_text.chars().count() as u16).min(area.width / 2);
 
@@ -1641,17 +2307,210 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         app.status_note.clone()
     };
 
-    let left = Line::from(vec![
+    let mut left_spans = vec![
         Span::styled(format!(" {} ", app.active_session_name()), t.bold()),
         Span::styled(format!("· {db_kb:.1} KB · "), t.dim()),
         Span::styled(status, style_for_tone(t, app.status_tone)),
-    ]);
+    ];
+    if app.max_scroll > 0 && app.scroll_offset > 0 {
+        let pos = if app.scroll_offset >= app.max_scroll {
+            "top".to_string()
+        } else {
+            let pct = 100u16.saturating_sub(
+                ((app.scroll_offset as f32 / app.max_scroll as f32) * 100.0).round() as u16,
+            );
+            format!("{pct}%")
+        };
+        left_spans.push(Span::styled(format!(" · {pos}"), t.accent_bold()));
+    }
 
-    f.render_widget(Paragraph::new(left), cols[0]);
+    f.render_widget(Paragraph::new(Line::from(left_spans)), cols[0]);
     f.render_widget(
         Paragraph::new(Line::styled(hint_text, t.dim())).alignment(Alignment::Right),
         cols[1],
     );
+}
+
+fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
+    let w = area.width.saturating_sub(4).min(max_w).max(38);
+    let h = area.height.saturating_sub(4).min(max_h).max(10);
+    let x = area.x + area.width.saturating_sub(w) / 2;
+    let y = area.y + area.height.saturating_sub(h) / 2;
+    Rect::new(x, y, w, h)
+}
+
+fn draw_modal(f: &mut Frame, app: &App, root: Rect) {
+    match app.modal {
+        ModalKind::None => {}
+        ModalKind::Settings => draw_settings_modal(f, app, root),
+        ModalKind::Models => draw_models_modal(f, app, root),
+    }
+}
+
+fn draw_settings_modal(f: &mut Frame, app: &App, root: Rect) {
+    let t = &app.theme;
+    let area = centered_rect(76, 18, root);
+    f.render_widget(Clear, area);
+
+    let tabs = [
+        (SettingsTab::Keys, "1 Keys"),
+        (SettingsTab::Model, "2 Model"),
+        (SettingsTab::Limits, "3 Limits"),
+        (SettingsTab::Mcp, "4 MCP"),
+    ];
+    let mut title_spans = vec![Span::styled(" Settings · ", t.accent_bold())];
+    for (tab, label) in tabs {
+        if tab == app.settings_tab {
+            title_spans.push(Span::styled(format!("[{label}]"), t.selected()));
+        } else {
+            title_spans.push(Span::styled(format!(" {label} "), t.dim()));
+        }
+        title_spans.push(Span::raw(" "));
+    }
+
+    let hint = if app.edit_field.is_some() {
+        " Enter save · Esc cancel "
+    } else {
+        " ↑↓ move · Enter select/edit · Tab section · t test · Esc close "
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(t.accent())
+        .title(Line::from(title_spans))
+        .title_bottom(Line::from(Span::styled(hint, t.dim())).alignment(Alignment::Right));
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(""));
+
+    let rows = settings_rows(app);
+    let inner_w = inner.width.saturating_sub(4) as usize;
+    for (i, (label, value)) in rows.iter().enumerate() {
+        let selected = i == app.modal_idx && app.edit_field.is_none();
+        let val_max = inner_w.saturating_sub(18).max(10);
+        let val_txt = truncate(value, val_max);
+        if selected {
+            lines.push(Line::from(vec![
+                Span::styled(" ▸ ", t.selected()),
+                Span::styled(format!("{label:<16}"), t.selected()),
+                Span::styled(format!("{val_txt:<val_max$} "), t.selected_muted()),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled(format!("{label:<16}"), t.bold()),
+                Span::styled(val_txt, t.dim()),
+            ]));
+        }
+    }
+
+    if let Some(ref field) = app.edit_field {
+        lines.push(Line::from(""));
+        let shown = if field.masked {
+            "•".repeat(field.value.chars().count())
+        } else {
+            field.value.clone()
+        };
+        let blink_on = (app.tick / 6) % 2 == 0;
+        let cur = if blink_on { "▍" } else { " " };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {} ", field.label), t.accent_bold()),
+            Span::styled("❯ ", t.accent()),
+            Span::styled(truncate(&shown, inner_w.saturating_sub(24)), t.text()),
+            Span::styled(cur, t.accent_bold()),
+        ]));
+        if field.masked {
+            lines.push(Line::styled(
+                "    Saved directly to OS Keyring. Leave empty + Enter to clear.",
+                t.dim(),
+            ));
+        }
+    } else if let Some((ref note, tone)) = app.modal_note {
+        lines.push(Line::from(""));
+        lines.push(Line::styled(format!("  {note}"), style_for_tone(t, tone)));
+    } else if app.settings_tab == SettingsTab::Mcp {
+        lines.push(Line::from(""));
+        for l in mcp_config_json().lines() {
+            lines.push(Line::styled(format!("  {l}"), t.dim()));
+        }
+    }
+
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn draw_models_modal(f: &mut Frame, app: &App, root: Rect) {
+    let t = &app.theme;
+    let area = centered_rect(76, 18, root);
+    f.render_widget(Clear, area);
+
+    let filtered = app.filtered_models();
+    let title = format!(" Models ({}) · {} ", filtered.len(), app.cfg.provider_preset);
+    let hint = " ↑↓ · Enter select · r refresh · Esc back ";
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(t.accent())
+        .title(Span::styled(title, t.accent_bold()))
+        .title_bottom(Line::from(Span::styled(hint, t.dim())).alignment(Alignment::Right));
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    let filter_disp = if app.models_filter.is_empty() {
+        "type to filter models…".to_string()
+    } else {
+        app.models_filter.clone()
+    };
+    let filter_style = if app.models_filter.is_empty() { t.dim() } else { t.text() };
+    lines.push(Line::from(vec![
+        Span::styled("  ❯ ", t.accent_bold()),
+        Span::styled(filter_disp, filter_style),
+    ]));
+    lines.push(Line::from(""));
+
+    let visible = inner.height.saturating_sub(4) as usize;
+    let max_w = inner.width.saturating_sub(14) as usize;
+    if filtered.is_empty() {
+        let msg = if app.busy {
+            "  Fetching models from provider…"
+        } else if let Some((ref note, _)) = app.modal_note {
+            note.as_str()
+        } else {
+            "  No models loaded. Press r to fetch (or set model in /settings)."
+        };
+        lines.push(Line::styled(format!("  {}", msg.trim()), t.dim()));
+    } else {
+        let start = app.modal_scroll.min(filtered.len().saturating_sub(visible));
+        for (offset, m) in filtered.iter().skip(start).take(visible).enumerate() {
+            let idx = start + offset;
+            let selected = idx == app.modal_idx;
+            let active_mark = if m.id == app.cfg.model_id { "*" } else { " " };
+            let tag = if m.is_free { "free" } else { "" };
+            let label = truncate(&m.id, max_w.saturating_sub(6));
+            if selected {
+                lines.push(Line::from(vec![
+                    Span::styled(" ▸ ", t.selected()),
+                    Span::styled(format!("{active_mark} {label:<max_w$}"), t.selected()),
+                    Span::styled(format!(" {tag:>4} "), t.selected_muted()),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(format!("{active_mark} "), t.accent_bold()),
+                    Span::styled(format!("{label:<max_w$}"), t.text()),
+                    Span::styled(format!(" {tag:>4}"), t.dim()),
+                ]));
+            }
+        }
+    }
+
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 pub fn run() -> Result<(), String> {
@@ -1673,10 +2532,35 @@ pub fn run() -> Result<(), String> {
                 }
                 Event::Paste(text) => {
                     let clean = sanitize_paste(&text);
-                    for c in clean.chars() {
-                        app.insert_char(c);
+                    if let Some(ref mut field) = app.edit_field {
+                        field.value.push_str(&clean);
+                    } else if app.modal == ModalKind::Models {
+                        app.models_filter.push_str(&clean);
+                        app.modal_idx = 0;
+                        app.modal_scroll = 0;
+                    } else {
+                        for c in clean.chars() {
+                            app.insert_char(c);
+                        }
                     }
                 }
+                Event::Mouse(mouse) => match mouse.kind {
+                    MouseEventKind::ScrollUp => {
+                        if app.modal == ModalKind::None {
+                            app.scroll_up(3);
+                        } else {
+                            app.handle_modal_scroll(true);
+                        }
+                    }
+                    MouseEventKind::ScrollDown => {
+                        if app.modal == ModalKind::None {
+                            app.scroll_down(3);
+                        } else {
+                            app.handle_modal_scroll(false);
+                        }
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
