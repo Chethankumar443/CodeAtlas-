@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowUpIcon,
   ArrowUpRightIcon,
@@ -91,7 +91,6 @@ export const AnalyzePane: React.FC<HeroProps> = ({
   phaseIdx,
   startedAt,
   error,
-  logs,
   onRunAnalysis,
   onOpenSettings,
 }) => {
@@ -100,7 +99,6 @@ export const AnalyzePane: React.FC<HeroProps> = ({
   );
   const [isDragging, setIsDragging] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
-  const logEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const current = getComposerText(composerValue);
@@ -108,10 +106,6 @@ export const AnalyzePane: React.FC<HeroProps> = ({
       setComposerValue(toComposerValue(composerText));
     }
   }, [composerText]);
-
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [logs]);
 
   useEffect(() => {
     const onDragState = (e: Event) => {
@@ -245,53 +239,6 @@ export const AnalyzePane: React.FC<HeroProps> = ({
               <AlertIcon size={14} />
               <AlertDescription>{error}</AlertDescription>
             </Alert>
-          )}
-
-          {/* Pipeline Stream */}
-          {logs.length > 0 && (
-            <div className="mt-5 overflow-hidden rounded-lg border border-border">
-              <div className="flex items-center justify-between border-b border-border bg-muted/40 px-3.5 py-2">
-                <span className="font-mono text-[11px] font-medium text-foreground">
-                  Pipeline output
-                </span>
-                <span className="flex items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      running
-                        ? 'bg-blue-500 animate-pulse'
-                        : error
-                          ? 'bg-destructive'
-                          : 'bg-emerald-500'
-                    }`}
-                  />
-                  <span>{running ? 'running' : error ? 'failed' : 'complete'}</span>
-                </span>
-              </div>
-              <div
-                className="max-h-[210px] overflow-y-auto px-3.5 py-3 font-mono text-[11.5px] leading-relaxed tabular-nums"
-                style={{ background: 'var(--gris-terminal-bg)', color: 'var(--gris-terminal-fg)' }}
-              >
-                {logs.map((entry, idx) => (
-                  <div key={idx} className="flex gap-3">
-                    <span className="shrink-0 text-zinc-500">{entry.time}</span>
-                    <span
-                      className={
-                        entry.level === 'ok'
-                          ? 'text-emerald-400'
-                          : entry.level === 'err'
-                            ? 'text-red-400'
-                            : entry.level === 'warn'
-                              ? 'text-amber-400'
-                              : 'text-zinc-300'
-                      }
-                    >
-                      {entry.text}
-                    </span>
-                  </div>
-                ))}
-                <div ref={logEndRef} />
-              </div>
-            </div>
           )}
         </div>
       </div>
