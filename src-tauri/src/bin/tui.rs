@@ -14,7 +14,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
     Frame, Terminal,
 };
 use std::collections::BTreeSet;
@@ -35,35 +35,41 @@ const BANNER: [&str; 5] = [
     " ██████  ██████  ██████  ███████ ██   ██    ██    ███████ ██   ██ ███████",
 ];
 
-const SLASH_COMMANDS: [(&str, &str); 15] = [
-    ("/analyze", "Index local folder or GitHub URL  (/analyze [path|url])"),
-    ("/repos", "List locally indexed repositories"),
-    ("/use", "Switch active repository  (/use <id|name>)"),
-    ("/search", "0-token FTS5 symbol search  (/search <query>)"),
-    ("/slice", "Redacted code slice  (/slice <file> <line>)"),
-    ("/neighbors", "Incoming & outgoing imports  (/neighbors <file>)"),
-    ("/summary", "File, symbol, edge & secret counts"),
-    ("/audit", "Offline git blast-radius & license risk"),
-    ("/export", "Export spec + Redaction Certificate  (/export [fmt])"),
-    ("/delete", "Delete indexed session with [y/N]  (/delete <id>)"),
-    ("/status", "SQLite, config, model & keyring health"),
-    ("/update", "Check GitHub Releases for a newer version"),
-    ("/clear", "Clear stream & show banner"),
-    ("/help", "Show commands & keyboard shortcuts"),
-    ("/quit", "Exit CodeAtlas"),
+// (command, type_badge, description, runs_immediately)
+const SLASH_COMMANDS: [(&str, &str, &str, bool); 15] = [
+    ("/analyze", "ARG", "Index local folder or GitHub URL", false),
+    ("/repos", "RUN", "List locally indexed repositories", true),
+    ("/use", "ARG", "Switch active repository (<id|name>)", false),
+    ("/search", "ARG", "0-token FTS5 symbol search", false),
+    ("/slice", "ARG", "Redacted code slice (<file> <line>)", false),
+    ("/neighbors", "ARG", "Incoming & outgoing import edges", false),
+    ("/summary", "RUN", "File, symbol, edge & secret counts", true),
+    ("/audit", "RUN", "Offline git blast-radius & license risk", true),
+    ("/export", "ARG", "Export spec + Redaction Certificate", false),
+    ("/delete", "ARG", "Delete session with inline [y/N]", false),
+    ("/status", "RUN", "SQLite, config, model & keyring health", true),
+    ("/update", "RUN", "Check GitHub Releases for updates", true),
+    ("/clear", "RUN", "Clear stream & restore banner", true),
+    ("/help", "RUN", "Show commands & keyboard shortcuts", true),
+    ("/quit", "RUN", "Exit CodeAtlas", true),
 ];
 
 const EXPORT_FORMATS: [&str; 5] = ["agents_md", "cursorrules", "claude_md", "markdown", "pdf"];
-
-const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
 const COLLAPSE_PREVIEW_LINES: usize = 8;
+const POPUP_MAX_ROWS: usize = 8;
 
-/// Monochrome-first theme that inherits the terminal's light or dark background
-/// and respects the standard `NO_COLOR` environment variable.
+/// Cohesive green-blue (teal-cyan) palette that respects `NO_COLOR`.
+/// Inherits the user's terminal background instead of painting a heavy canvas.
 #[derive(Debug, Clone, Copy)]
 struct Theme {
     no_color: bool,
-    accent: Color,
+    teal: Color,       // primary green-blue accent
+    teal_bright: Color,// bright mint-cyan highlight
+    teal_bg: Color,    // soft deep-teal selection fill
+    teal_dim: Color,   // subtle border / muted accent
+    warn: Color,
+    err: Color,
 }
 
 impl Theme {
@@ -71,7 +77,12 @@ impl Theme {
         let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
         Self {
             no_color,
-            accent: if no_color { Color::Reset } else { Color::Cyan },
+            teal: Color::Rgb(45, 212, 191),        // teal-400
+            teal_bright: Color::Rgb(153, 246, 228), // teal-200
+            teal_bg: Color::Rgb(15, 48, 52),        // deep green-blue fill
+            teal_dim: Color::Rgb(34, 128, 124),     // muted teal border
+            warn: Color::Rgb(251, 191, 36),         // amber
+            err: Color::Rgb(248, 113, 113),         // rose
         }
     }
 
@@ -91,7 +102,7 @@ impl Theme {
         if self.no_color {
             Style::default().add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(self.accent)
+            Style::default().fg(self.teal)
         }
     }
 
@@ -99,15 +110,54 @@ impl Theme {
         self.accent().add_modifier(Modifier::BOLD)
     }
 
+    fn accent_border(&self) -> Style {
+        if self.no_color {
+            Style::default().add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(self.teal_dim)
+        }
+    }
+
     fn selected(&self) -> Style {
-        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        if self.no_color {
+            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            Style::default()
+                .bg(self.teal_bg)
+                .fg(self.teal_bright)
+                .add_modifier(Modifier::BOLD)
+        }
+    }
+
+    fn selected_muted(&self) -> Style {
+        if self.no_color {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default().bg(self.teal_bg).fg(self.teal)
+        }
+    }
+
+    fn badge_run(&self) -> Style {
+        if self.no_color {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(self.teal)
+        }
+    }
+
+    fn badge_arg(&self) -> Style {
+        if self.no_color {
+            Style::default().add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(self.warn)
+        }
     }
 
     fn warn(&self) -> Style {
         if self.no_color {
             Style::default().add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::Yellow)
+            Style::default().fg(self.warn)
         }
     }
 
@@ -115,7 +165,7 @@ impl Theme {
         if self.no_color {
             Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
-            Style::default().fg(Color::Red)
+            Style::default().fg(self.err)
         }
     }
 }
@@ -186,8 +236,7 @@ enum WorkerMsg {
     UpdateDone(Result<String, String>),
 }
 
-/// Panic-safe terminal guard: enters alt-screen, hides cursor, and restores
-/// raw mode, screen, and cursor visibility unconditionally on drop.
+/// Panic-safe terminal guard: restores raw mode, alt-screen, and cursor.
 struct TerminalGuard;
 
 impl TerminalGuard {
@@ -215,13 +264,15 @@ struct App {
     health: Option<HealthStats>,
 
     stream: Vec<StreamBlock>,
-    scroll_offset: u16, // lines scrolled up from bottom (0 = pinned to bottom)
+    scroll_offset: u16,
 
     input: String,
+    cursor: usize, // char index within `input`
     history: Vec<String>,
     history_idx: Option<usize>,
 
     popup_idx: usize,
+    popup_scroll: usize,
     pending_delete: Option<(i64, String)>,
 
     status_note: String,
@@ -249,9 +300,11 @@ impl App {
             stream: Vec::new(),
             scroll_offset: 0,
             input: String::new(),
+            cursor: 0,
             history: Vec::new(),
             history_idx: None,
             popup_idx: 0,
+            popup_scroll: 0,
             pending_delete: None,
             status_note: String::from("ready"),
             status_tone: LineTone::Dim,
@@ -317,6 +370,33 @@ impl App {
         self.status_tone = tone;
     }
 
+    fn set_input(&mut self, val: String) {
+        self.cursor = val.chars().count();
+        self.input = val;
+        self.popup_idx = 0;
+        self.popup_scroll = 0;
+    }
+
+    fn insert_char(&mut self, c: char) {
+        let byte_idx = char_to_byte_idx(&self.input, self.cursor);
+        self.input.insert(byte_idx, c);
+        self.cursor += 1;
+        self.popup_idx = 0;
+        self.popup_scroll = 0;
+    }
+
+    fn delete_char_before_cursor(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let prev_char = self.cursor - 1;
+        let byte_idx = char_to_byte_idx(&self.input, prev_char);
+        self.input.remove(byte_idx);
+        self.cursor = prev_char;
+        self.popup_idx = 0;
+        self.popup_scroll = 0;
+    }
+
     fn push_block(&mut self, block: StreamBlock) {
         self.stream.push(block);
         self.scroll_offset = 0;
@@ -327,7 +407,7 @@ impl App {
     }
 
     fn push_echo(&mut self, cmd: &str) {
-        self.push_line(format!("> {cmd}"), LineTone::Echo);
+        self.push_line(format!("▸ {cmd}"), LineTone::Echo);
     }
 
     fn active_popup(&self) -> PopupKind {
@@ -354,13 +434,14 @@ impl App {
         }
     }
 
-    fn filtered_slash(&self) -> Vec<(&'static str, &'static str)> {
+    fn filtered_slash(&self) -> Vec<(&'static str, &'static str, &'static str, bool)> {
         let needle = self.input.to_lowercase();
+        let raw_q = needle.trim_start_matches('/');
         SLASH_COMMANDS
             .iter()
             .copied()
-            .filter(|(cmd, desc)| {
-                cmd.starts_with(&needle) || desc.to_lowercase().contains(needle.trim_start_matches('/'))
+            .filter(|(cmd, _, desc, _)| {
+                cmd.starts_with(&needle) || desc.to_lowercase().contains(raw_q)
             })
             .collect()
     }
@@ -370,7 +451,6 @@ impl App {
         self.file_cache
             .iter()
             .filter(|f| needle.is_empty() || f.to_lowercase().contains(&needle))
-            .take(8)
             .cloned()
             .collect()
     }
@@ -383,25 +463,40 @@ impl App {
         }
     }
 
+    fn sync_popup_scroll(&mut self, total: usize) {
+        if total == 0 {
+            self.popup_idx = 0;
+            self.popup_scroll = 0;
+            return;
+        }
+        if self.popup_idx >= total {
+            self.popup_idx = total - 1;
+        }
+        if self.popup_idx < self.popup_scroll {
+            self.popup_scroll = self.popup_idx;
+        } else if self.popup_idx >= self.popup_scroll + POPUP_MAX_ROWS {
+            self.popup_scroll = self.popup_idx + 1 - POPUP_MAX_ROWS;
+        }
+    }
+
     fn accept_popup(&mut self) {
         match self.active_popup() {
             PopupKind::Slash => {
                 let items = self.filtered_slash();
-                if let Some((cmd, _)) = items.get(self.popup_idx) {
-                    self.input = format!("{cmd} ");
-                    self.popup_idx = 0;
+                if let Some((cmd, _, _, _)) = items.get(self.popup_idx) {
+                    self.set_input(format!("{cmd} "));
                 }
             }
             PopupKind::FileAt => {
                 let items = self.filtered_files();
                 if let Some(file) = items.get(self.popup_idx) {
                     if let Some(pos) = self.input.rfind('@') {
-                        self.input.truncate(pos);
-                        self.input.push('@');
-                        self.input.push_str(file);
-                        self.input.push('#');
+                        let mut next = self.input[..pos].to_string();
+                        next.push('@');
+                        next.push_str(file);
+                        next.push('#');
+                        self.set_input(next);
                     }
-                    self.popup_idx = 0;
                 }
             }
             PopupKind::None => {}
@@ -410,8 +505,7 @@ impl App {
 
     fn submit(&mut self) {
         let raw = self.input.trim().to_string();
-        self.input.clear();
-        self.popup_idx = 0;
+        self.set_input(String::new());
         self.history_idx = None;
         if raw.is_empty() {
             return;
@@ -424,7 +518,6 @@ impl App {
         }
         self.push_echo(&raw);
 
-        // Shell escape: ! <command>
         if let Some(shell_cmd) = raw.strip_prefix('!') {
             let cmd = shell_cmd.trim().to_string();
             if cmd.is_empty() {
@@ -435,26 +528,22 @@ impl App {
             return;
         }
 
-        // @file#line direct slice shorthand
         if let Some((file, line)) = parse_at_slice(&raw) {
             self.run_slice(&file, line);
             return;
         }
 
-        // Slash commands
         if let Some(rest) = raw.strip_prefix('/') {
             let (cmd, arg) = parse_slash_command(rest);
             self.run_slash(&cmd, &arg);
             return;
         }
 
-        // Plain path or GitHub URL -> /analyze
         if Path::new(&raw).is_dir() || raw.contains("github.com/") {
             self.spawn_analyze(raw);
             return;
         }
 
-        // Plain text -> 0-token FTS5 search
         self.run_search(&raw);
     }
 
@@ -481,7 +570,10 @@ impl App {
                 }
                 match parts[1].parse::<usize>() {
                     Ok(line) => self.run_slice(parts[0], line),
-                    Err(_) => self.push_line(format!("  [ERR] invalid line number '{}'", parts[1]), LineTone::Err),
+                    Err(_) => self.push_line(
+                        format!("  [ERR] invalid line number '{}'", parts[1]),
+                        LineTone::Err,
+                    ),
                 }
             }
             "neighbors" | "imports" => {
@@ -505,7 +597,10 @@ impl App {
             "help" | "?" => self.run_help(),
             "quit" | "exit" | "q" => self.should_quit = true,
             other => {
-                self.push_line(format!("  [WARN] unknown command '/{other}'. Type /help."), LineTone::Warn);
+                self.push_line(
+                    format!("  [WARN] unknown command '/{other}'. Type /help."),
+                    LineTone::Warn,
+                );
             }
         }
     }
@@ -518,8 +613,9 @@ impl App {
         }
         let mut lines = Vec::new();
         for s in &self.sessions {
-            let mark = if Some(s.id) == self.active_session_id { "▸" } else { " " };
-            let tone = if Some(s.id) == self.active_session_id { LineTone::Bold } else { LineTone::Normal };
+            let active = Some(s.id) == self.active_session_id;
+            let mark = if active { "▸" } else { " " };
+            let tone = if active { LineTone::Bold } else { LineTone::Normal };
             lines.push(StyledLine::new(
                 format!(
                     "  {mark} #{:<3} {:<28} {:<10} {:>4} files  [{}]",
@@ -553,10 +649,16 @@ impl App {
             Some(s) => {
                 self.active_session_id = Some(s.id);
                 self.refresh_file_cache();
-                self.push_line(format!("  [OK] active repo -> {} (#{})", s.repo_name, s.id), LineTone::Accent);
+                self.push_line(
+                    format!("  [OK] active repo -> {} (#{})", s.repo_name, s.id),
+                    LineTone::Accent,
+                );
                 self.set_status(format!("active: {}", s.repo_name), LineTone::Dim);
             }
-            None => self.push_line(format!("  [WARN] no indexed repo matching '{arg}'"), LineTone::Warn),
+            None => self.push_line(
+                format!("  [WARN] no indexed repo matching '{arg}'"),
+                LineTone::Warn,
+            ),
         }
     }
 
@@ -577,7 +679,13 @@ impl App {
                 )];
                 for sym in hits {
                     lines.push(StyledLine::new(
-                        format!("  {:<8} {:<26} {}:{}", sym.kind, truncate(&sym.name, 25), sym.file_path, sym.line),
+                        format!(
+                            "  {:<8} {:<26} {}:{}",
+                            sym.kind,
+                            truncate(&sym.name, 25),
+                            sym.file_path,
+                            sym.line
+                        ),
                         LineTone::Normal,
                     ));
                 }
@@ -596,14 +704,17 @@ impl App {
         match code_graph::get_file_slice(session_id, file, center_line, 12) {
             Ok(slice) => {
                 let mut lines = vec![StyledLine::new(
-                    format!("  {}  (lines {}-{} of {})", slice.file_path, slice.start_line, slice.end_line, slice.total_lines),
+                    format!(
+                        "  {}  (lines {}-{} of {})",
+                        slice.file_path, slice.start_line, slice.end_line, slice.total_lines
+                    ),
                     LineTone::Bold,
                 )];
                 for ln in slice.lines {
                     let is_hl = ln.line_number == slice.highlight_line;
-                    let mark = if is_hl { ">" } else { " " };
+                    let mark = if is_hl { "▸" } else { " " };
                     lines.push(StyledLine::new(
-                        format!("  {mark} {:>4} | {}", ln.line_number, ln.text),
+                        format!("  {mark} {:>4} │ {}", ln.line_number, ln.text),
                         if is_hl { LineTone::Accent } else { LineTone::Normal },
                     ));
                 }
@@ -620,15 +731,19 @@ impl App {
         };
         match code_graph::get_neighbors(session_id, target) {
             Ok((outgoing, incoming)) => {
-                let mut lines = vec![
-                    StyledLine::new(format!("  Outgoing imports ({}):", outgoing.len()), LineTone::Dim),
-                ];
+                let mut lines = vec![StyledLine::new(
+                    format!("  Outgoing imports ({}):", outgoing.len()),
+                    LineTone::Dim,
+                )];
                 for e in outgoing {
-                    lines.push(StyledLine::new(format!("    -> {}", e.to_module), LineTone::Normal));
+                    lines.push(StyledLine::new(format!("    → {}", e.to_module), LineTone::Normal));
                 }
-                lines.push(StyledLine::new(format!("  Incoming importers ({}):", incoming.len()), LineTone::Dim));
+                lines.push(StyledLine::new(
+                    format!("  Incoming importers ({}):", incoming.len()),
+                    LineTone::Dim,
+                ));
                 for e in incoming {
-                    lines.push(StyledLine::new(format!("    <- {}", e.from_file), LineTone::Normal));
+                    lines.push(StyledLine::new(format!("    ← {}", e.from_file), LineTone::Normal));
                 }
                 self.push_block(StreamBlock::collapsible(lines));
             }
@@ -657,7 +772,13 @@ impl App {
                 )];
                 for sym in sum.top_symbols.iter().take(8) {
                     lines.push(StyledLine::new(
-                        format!("    {:<8} {:<24} {}:{}", sym.kind, truncate(&sym.name, 23), sym.file_path, sym.line),
+                        format!(
+                            "    {:<8} {:<24} {}:{}",
+                            sym.kind,
+                            truncate(&sym.name, 23),
+                            sym.file_path,
+                            sym.line
+                        ),
                         LineTone::Dim,
                     ));
                 }
@@ -685,7 +806,10 @@ impl App {
             let s = opt.ok_or_else(|| format!("Session #{session_id} not found"))?;
             export::export_session(&s, &fmt)
         }) {
-            Ok(res) => self.push_line(format!("  [OK] exported {} -> {}", res.format, res.path), LineTone::Accent),
+            Ok(res) => self.push_line(
+                format!("  [OK] exported {} -> {}", res.format, res.path),
+                LineTone::Accent,
+            ),
             Err(e) => self.push_line(format!("  [ERR] {e}"), LineTone::Err),
         }
     }
@@ -714,24 +838,38 @@ impl App {
         let db = self
             .health
             .as_ref()
-            .map(|h| format!("{} ({:.1} KB, {} repos, {:.1} GB free)", h.db_path, h.db_size_kb, h.session_count, h.disk_free_gb))
+            .map(|h| {
+                format!(
+                    "{} ({:.1} KB, {} repos, {:.1} GB free)",
+                    h.db_path, h.db_size_kb, h.session_count, h.disk_free_gb
+                )
+            })
             .unwrap_or_else(|| "unavailable".into());
         self.push_block(StreamBlock::plain(vec![
             StyledLine::new(format!("  CodeAtlas v{VERSION}"), LineTone::Bold),
             StyledLine::new(format!("  DB:       {db}"), LineTone::Normal),
-            StyledLine::new(format!("  Provider: {} ({})", cfg.provider_preset, cfg.model_id), LineTone::Normal),
-            StyledLine::new(format!("  Keyring:  API key={api_key} | GitHub token={gh_tok}"), LineTone::Dim),
+            StyledLine::new(
+                format!("  Provider: {} ({})", cfg.provider_preset, cfg.model_id),
+                LineTone::Normal,
+            ),
+            StyledLine::new(
+                format!("  Keyring:  API key={api_key} | GitHub token={gh_tok}"),
+                LineTone::Dim,
+            ),
         ]));
     }
 
     fn run_help(&mut self) {
         let mut lines = vec![StyledLine::new("  Commands", LineTone::Bold)];
-        for (cmd, desc) in SLASH_COMMANDS {
-            lines.push(StyledLine::new(format!("    {cmd:<12} {desc}"), LineTone::Normal));
+        for (cmd, badge, desc, _) in SLASH_COMMANDS {
+            lines.push(StyledLine::new(
+                format!("    {cmd:<12} [{badge}]  {desc}"),
+                LineTone::Normal,
+            ));
         }
         lines.push(StyledLine::new("", LineTone::Dim));
         lines.push(StyledLine::new(
-            "  Shortcuts:  Tab complete · @file#line slice · ! cmd shell · Ctrl+O expand/collapse · PgUp/PgDn scroll · Esc×2 clear · Ctrl+C×2 quit",
+            "  Shortcuts:  Tab complete · ←→ edit · @file#line · ! cmd · Ctrl+O fold · PgUp/PgDn scroll · Esc×2 clear · Ctrl+C×2 quit",
             LineTone::Dim,
         ));
         self.push_block(StreamBlock::plain(lines));
@@ -817,27 +955,27 @@ impl App {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let out = if cfg!(target_os = "windows") {
-                Command::new("powershell").args(["-NoProfile", "-Command", &cmd]).output()
+                Command::new("powershell")
+                    .args(["-NoProfile", "-Command", &cmd])
+                    .output()
             } else {
                 Command::new("sh").args(["-c", &cmd]).output()
             };
-            let res = out
-                .map_err(|e| e.to_string())
-                .map(|o| {
-                    let stdout = String::from_utf8_lossy(&o.stdout);
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    let mut lines = Vec::new();
-                    for l in stdout.lines() {
-                        lines.push(StyledLine::new(format!("  {l}"), LineTone::Normal));
-                    }
-                    for l in stderr.lines() {
-                        lines.push(StyledLine::new(format!("  {l}"), LineTone::Err));
-                    }
-                    if lines.is_empty() {
-                        lines.push(StyledLine::new("  (no output)", LineTone::Dim));
-                    }
-                    lines
-                });
+            let res = out.map_err(|e| e.to_string()).map(|o| {
+                let stdout = String::from_utf8_lossy(&o.stdout);
+                let stderr = String::from_utf8_lossy(&o.stderr);
+                let mut lines = Vec::new();
+                for l in stdout.lines() {
+                    lines.push(StyledLine::new(format!("  {l}"), LineTone::Normal));
+                }
+                for l in stderr.lines() {
+                    lines.push(StyledLine::new(format!("  {l}"), LineTone::Err));
+                }
+                if lines.is_empty() {
+                    lines.push(StyledLine::new("  (no output)", LineTone::Dim));
+                }
+                lines
+            });
             let _ = tx.send(WorkerMsg::ShellDone(res));
         });
     }
@@ -894,7 +1032,10 @@ impl App {
                                 StyledLine::new(
                                     format!(
                                         "  {} ({}) · license {} [{}]",
-                                        rep.repo_name, rep.diff_source, rep.license_spdx, rep.license_risk.to_uppercase()
+                                        rep.repo_name,
+                                        rep.diff_source,
+                                        rep.license_spdx,
+                                        rep.license_risk.to_uppercase()
                                     ),
                                     risk_tone,
                                 ),
@@ -939,7 +1080,7 @@ impl App {
                 WorkerMsg::UpdateDone(res) => match res {
                     Ok(tag) if tag.starts_with("UPDATE:") => {
                         let ver = tag.trim_start_matches("UPDATE:");
-                        self.update_badge = Some(format!("update {ver}"));
+                        self.update_badge = Some(format!("↑ {ver}"));
                     }
                     Ok(_) => self.update_badge = None,
                     Err(_) => {}
@@ -957,7 +1098,6 @@ impl App {
     }
 
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
-        // Double Ctrl+C exits; single Ctrl+C clears prompt or cancels busy notice.
         if modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c')) {
             let now = Instant::now();
             if self
@@ -967,7 +1107,7 @@ impl App {
                 self.should_quit = true;
             } else {
                 self.last_ctrl_c = Some(now);
-                self.input.clear();
+                self.set_input(String::new());
                 self.pending_delete = None;
                 self.set_status("press Ctrl+C again to quit", LineTone::Warn);
             }
@@ -984,14 +1124,16 @@ impl App {
             return;
         }
 
-        // Inline [y/N] confirmation for /delete
         if let Some((id, name)) = self.pending_delete.clone() {
             self.pending_delete = None;
             if matches!(code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                 match database::delete_session(id) {
                     Ok(()) => {
                         self.reload_sessions();
-                        self.push_line(format!("  [OK] deleted {name} (#{id})"), LineTone::Accent);
+                        self.push_line(
+                            format!("  [OK] deleted {name} (#{id})"),
+                            LineTone::Accent,
+                        );
                     }
                     Err(e) => self.push_line(format!("  [ERR] {e}"), LineTone::Err),
                 }
@@ -1002,6 +1144,7 @@ impl App {
         }
 
         let popup_len = self.popup_len();
+        let input_len = self.input.chars().count();
         match code {
             KeyCode::Esc => {
                 let now = Instant::now();
@@ -1009,20 +1152,26 @@ impl App {
                     .last_esc
                     .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(500))
                 {
-                    self.input.clear();
-                    self.popup_idx = 0;
+                    self.set_input(String::new());
                     self.last_esc = None;
                 } else {
                     self.last_esc = Some(now);
                     self.popup_idx = 0;
+                    self.popup_scroll = 0;
                 }
             }
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(input_len),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = input_len,
             KeyCode::Tab if popup_len > 0 => self.accept_popup(),
             KeyCode::Up if popup_len > 0 => {
                 self.popup_idx = (self.popup_idx + popup_len - 1) % popup_len;
+                self.sync_popup_scroll(popup_len);
             }
             KeyCode::Down if popup_len > 0 => {
                 self.popup_idx = (self.popup_idx + 1) % popup_len;
+                self.sync_popup_scroll(popup_len);
             }
             KeyCode::Up => self.history_prev(),
             KeyCode::Down => self.history_next(),
@@ -1031,40 +1180,30 @@ impl App {
             KeyCode::Enter => {
                 if self.active_popup() == PopupKind::Slash
                     && !self.input.contains(' ')
-                    && self.popup_len() > 0
+                    && popup_len > 0
                 {
                     let items = self.filtered_slash();
-                    if let Some((cmd, _)) = items.get(self.popup_idx) {
+                    if let Some((cmd, _, _, runs_now)) = items.get(self.popup_idx) {
                         let cmd_str = (*cmd).to_string();
-                        self.input.clear();
-                        self.popup_idx = 0;
-                        // Run no-arg commands immediately; fill arg commands into composer
-                        if matches!(
-                            cmd_str.as_str(),
-                            "/repos" | "/summary" | "/audit" | "/status" | "/update" | "/clear" | "/help" | "/quit"
-                        ) {
+                        let immediate = *runs_now;
+                        self.set_input(String::new());
+                        if immediate {
                             self.push_echo(&cmd_str);
                             self.run_slash(cmd_str.trim_start_matches('/'), "");
                         } else {
-                            self.input = format!("{cmd_str} ");
+                            self.set_input(format!("{cmd_str} "));
                         }
                         return;
                     }
                 }
-                if self.active_popup() == PopupKind::FileAt && self.popup_len() > 0 {
+                if self.active_popup() == PopupKind::FileAt && popup_len > 0 {
                     self.accept_popup();
                     return;
                 }
                 self.submit();
             }
-            KeyCode::Backspace => {
-                self.input.pop();
-                self.popup_idx = 0;
-            }
-            KeyCode::Char(c) => {
-                self.input.push(c);
-                self.popup_idx = 0;
-            }
+            KeyCode::Backspace => self.delete_char_before_cursor(),
+            KeyCode::Char(c) => self.insert_char(c),
             _ => {}
         }
     }
@@ -1078,19 +1217,28 @@ impl App {
             None => self.history.len() - 1,
         };
         self.history_idx = Some(next_idx);
-        self.input = self.history[next_idx].clone();
+        let entry = self.history[next_idx].clone();
+        self.set_input(entry);
     }
 
     fn history_next(&mut self) {
         let Some(i) = self.history_idx else { return };
         if i + 1 < self.history.len() {
             self.history_idx = Some(i + 1);
-            self.input = self.history[i + 1].clone();
+            let entry = self.history[i + 1].clone();
+            self.set_input(entry);
         } else {
             self.history_idx = None;
-            self.input.clear();
+            self.set_input(String::new());
         }
     }
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len())
 }
 
 fn parse_slash_command(rest: &str) -> (String, String) {
@@ -1122,6 +1270,12 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn centered_column(max_width: u16, area: Rect) -> Rect {
+    let w = area.width.saturating_sub(2).min(max_width);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    Rect::new(x, area.y, w, area.height)
+}
+
 fn style_for_tone(theme: &Theme, tone: LineTone) -> Style {
     match tone {
         LineTone::Normal => theme.text(),
@@ -1136,43 +1290,39 @@ fn style_for_tone(theme: &Theme, tone: LineTone) -> Style {
 
 fn draw(f: &mut Frame, app: &App) {
     let root = f.area();
-    if root.width < 40 || root.height < 10 {
+    if root.width < 42 || root.height < 10 {
         f.render_widget(
-            Paragraph::new("Terminal too small (min 40x10).").alignment(Alignment::Center),
+            Paragraph::new("Terminal too small (min 42x10).").alignment(Alignment::Center),
             root,
         );
         return;
     }
 
-    let popup_kind = app.active_popup();
-    let popup_rows = match popup_kind {
-        PopupKind::Slash => app.filtered_slash().len().min(8) as u16,
-        PopupKind::FileAt => app.filtered_files().len().min(8) as u16,
-        PopupKind::None => 0,
-    };
-
     let shell = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(4),          // OpenCode-style banner OR scrollable stream
-            Constraint::Length(popup_rows), // inline autocomplete popup (0 when hidden)
-            Constraint::Length(3),       // pinned prompt composer
-            Constraint::Length(1),       // 1-line quiet status footer
+            Constraint::Min(4),    // banner or scrollable stream
+            Constraint::Length(3), // centered rounded composer
+            Constraint::Length(1), // 1-line footer (zero truncation)
         ])
         .split(root);
 
+    let content_col = centered_column(96, shell[0]);
     if app.stream.is_empty() {
-        draw_banner(f, app, shell[0]);
+        draw_banner(f, app, content_col);
     } else {
-        draw_stream(f, app, shell[0]);
+        draw_stream(f, app, content_col);
     }
 
-    if popup_rows > 0 {
-        draw_popup(f, app, shell[1], popup_kind);
-    }
+    let composer_col = centered_column(88, shell[1]);
+    draw_composer(f, app, composer_col);
+    draw_footer(f, app, shell[2]);
 
-    draw_composer(f, app, shell[2]);
-    draw_footer(f, app, shell[3]);
+    // Centered, rounded floating slash / @ popup above the composer
+    let popup_kind = app.active_popup();
+    if popup_kind != PopupKind::None {
+        draw_centered_popup(f, app, popup_kind, composer_col);
+    }
 }
 
 fn draw_banner(f: &mut Frame, app: &App, area: Rect) {
@@ -1181,7 +1331,11 @@ fn draw_banner(f: &mut Frame, app: &App, area: Rect) {
     let content_h = if wide { 11 } else { 7 };
     let v = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(content_h), Constraint::Min(1)])
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(content_h),
+            Constraint::Min(1),
+        ])
         .split(area);
 
     let mut lines = Vec::new();
@@ -1200,13 +1354,13 @@ fn draw_banner(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::styled("/analyze .", t.accent_bold()),
-        Span::styled("  index    ", t.dim()),
+        Span::styled(" index   ", t.dim()),
         Span::styled("/repos", t.accent_bold()),
-        Span::styled("  switch    ", t.dim()),
+        Span::styled(" switch   ", t.dim()),
         Span::styled("/search", t.accent_bold()),
-        Span::styled("  symbols    ", t.dim()),
+        Span::styled(" symbols   ", t.dim()),
         Span::styled("/help", t.accent_bold()),
-        Span::styled("  all commands", t.dim()),
+        Span::styled(" commands", t.dim()),
     ]));
 
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), v[1]);
@@ -1215,6 +1369,7 @@ fn draw_banner(f: &mut Frame, app: &App, area: Rect) {
 fn draw_stream(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
     let mut rendered: Vec<Line> = Vec::new();
+    rendered.push(Line::from(""));
 
     for block in &app.stream {
         if block.collapsed {
@@ -1223,7 +1378,7 @@ fn draw_stream(f: &mut Frame, app: &App, area: Rect) {
             }
             let hidden = block.lines.len().saturating_sub(COLLAPSE_PREVIEW_LINES);
             rendered.push(Line::styled(
-                format!("  ... ({hidden} more lines · Ctrl+O to expand)"),
+                format!("  … {hidden} more lines (Ctrl+O to expand)"),
                 t.dim(),
             ));
         } else {
@@ -1245,68 +1400,152 @@ fn draw_stream(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(para, area);
 }
 
-fn draw_popup(f: &mut Frame, app: &App, area: Rect, kind: PopupKind) {
+fn draw_centered_popup(f: &mut Frame, app: &App, kind: PopupKind, composer: Rect) {
     let t = &app.theme;
-    let lines: Vec<Line> = match kind {
-        PopupKind::Slash => app
-            .filtered_slash()
-            .into_iter()
-            .take(area.height as usize)
-            .enumerate()
-            .map(|(i, (cmd, desc))| {
-                let style = if i == app.popup_idx { t.selected() } else { t.text() };
-                Line::styled(format!("  {cmd:<13} {desc}"), style)
-            })
-            .collect(),
-        PopupKind::FileAt => app
-            .filtered_files()
-            .into_iter()
-            .take(area.height as usize)
-            .enumerate()
-            .map(|(i, file)| {
-                let style = if i == app.popup_idx { t.selected() } else { t.text() };
-                Line::styled(format!("  @{file}"), style)
-            })
-            .collect(),
-        PopupKind::None => Vec::new(),
+    let (title, total_items) = match kind {
+        PopupKind::Slash => ("Commands", app.filtered_slash().len()),
+        PopupKind::FileAt => ("Indexed Files", app.filtered_files().len()),
+        PopupKind::None => return,
     };
-    f.render_widget(Paragraph::new(lines), area);
+    if total_items == 0 {
+        return;
+    }
+
+    let visible = total_items.min(POPUP_MAX_ROWS);
+    let box_h = (visible as u16) + 2;
+    let box_w = composer.width.min(72);
+    let x = composer.x + (composer.width.saturating_sub(box_w)) / 2;
+    let y = composer.y.saturating_sub(box_h);
+    let area = Rect::new(x, y, box_w, box_h);
+
+    let scroll_start = app.popup_scroll.min(total_items.saturating_sub(visible));
+    let mut lines: Vec<Line> = Vec::with_capacity(visible);
+
+    match kind {
+        PopupKind::Slash => {
+            let items = app.filtered_slash();
+            let desc_max = (box_w as usize).saturating_sub(24);
+            for (offset, (cmd, badge, desc, _)) in
+                items.into_iter().skip(scroll_start).take(visible).enumerate()
+            {
+                let idx = scroll_start + offset;
+                let selected = idx == app.popup_idx;
+                let desc_txt = truncate(desc, desc_max);
+                if selected {
+                    lines.push(Line::from(vec![
+                        Span::styled(" ▸ ", t.selected()),
+                        Span::styled(format!("{cmd:<12}"), t.selected()),
+                        Span::styled(format!("[{badge}] "), t.selected_muted()),
+                        Span::styled(format!("{desc_txt:<desc_max$} "), t.selected_muted()),
+                    ]));
+                } else {
+                    let badge_style = if badge == "RUN" { t.badge_run() } else { t.badge_arg() };
+                    lines.push(Line::from(vec![
+                        Span::raw("   "),
+                        Span::styled(format!("{cmd:<12}"), t.accent_bold()),
+                        Span::styled(format!("[{badge}] "), badge_style),
+                        Span::styled(desc_txt, t.dim()),
+                    ]));
+                }
+            }
+        }
+        PopupKind::FileAt => {
+            let items = app.filtered_files();
+            let file_max = (box_w as usize).saturating_sub(8);
+            for (offset, file) in items.into_iter().skip(scroll_start).take(visible).enumerate() {
+                let idx = scroll_start + offset;
+                let selected = idx == app.popup_idx;
+                let label = truncate(&file, file_max);
+                if selected {
+                    lines.push(Line::from(vec![
+                        Span::styled(" ▸ ", t.selected()),
+                        Span::styled(format!("@{label:<file_max$} "), t.selected()),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::raw("   "),
+                        Span::styled(format!("@{label}"), t.text()),
+                    ]));
+                }
+            }
+        }
+        PopupKind::None => {}
+    }
+
+    let pos_label = format!(" {title} ({}/{}) ", app.popup_idx + 1, total_items);
+    let hint_label = " ↑↓ · Tab · Enter ";
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(t.accent())
+        .title(Span::styled(pos_label, t.accent_bold()))
+        .title_bottom(Line::from(Span::styled(hint_label, t.dim())).alignment(Alignment::Right));
+
+    f.render_widget(Clear, area);
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_composer(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
-    let prompt_line = if app.input.is_empty() {
+    let blink_on = (app.tick / 6) % 2 == 0;
+    let cursor_glyph = if blink_on { "▍" } else { " " };
+
+    let line = if app.input.is_empty() {
         Line::from(vec![
-            Span::styled(" > ", t.accent_bold()),
+            Span::styled(" ❯ ", t.accent_bold()),
+            Span::styled(cursor_glyph, t.accent_bold()),
             Span::styled(
-                "Ask to search symbols, paste a path/URL, type / for commands, or ! cmd",
+                "Search symbols, paste path/URL, / commands, @ file, or ! cmd",
                 t.dim(),
             ),
         ])
     } else {
+        let byte_idx = char_to_byte_idx(&app.input, app.cursor);
+        let before = &app.input[..byte_idx];
+        let after = &app.input[byte_idx..];
         Line::from(vec![
-            Span::styled(" > ", t.accent_bold()),
-            Span::raw(app.input.clone()),
-            Span::styled("_", t.accent_bold()),
+            Span::styled(" ❯ ", t.accent_bold()),
+            Span::raw(before.to_string()),
+            Span::styled(cursor_glyph, t.accent_bold()),
+            Span::raw(after.to_string()),
         ])
     };
 
-    let block = Block::default()
+    let mode_tag = match app.active_popup() {
+        PopupKind::Slash => " slash ",
+        PopupKind::FileAt => " file ",
+        PopupKind::None if app.input.starts_with('!') => " shell ",
+        PopupKind::None => "",
+    };
+
+    let mut block = Block::default()
         .borders(Borders::ALL)
-        .border_style(t.accent());
-    f.render_widget(Paragraph::new(prompt_line).block(block), area);
+        .border_type(BorderType::Rounded)
+        .border_style(t.accent_border());
+    if !mode_tag.is_empty() {
+        block = block.title(Span::styled(mode_tag, t.accent_bold()));
+    }
+
+    f.render_widget(Paragraph::new(line).block(block), area);
 }
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
+    let hint_text = if area.width >= 92 {
+        "/ commands · @ file · Ctrl+O fold · Ctrl+C×2 quit "
+    } else {
+        "/ cmds · @ file · Ctrl+C×2 quit "
+    };
+    let right_w = (hint_text.chars().count() as u16).min(area.width / 2);
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(24), Constraint::Length(38)])
+        .constraints([Constraint::Min(20), Constraint::Length(right_w)])
         .split(area);
 
     let db_kb = app.health.as_ref().map(|h| h.db_size_kb).unwrap_or(0.0);
     let status = if app.busy {
-        format!("[{}] {}", SPINNER[app.tick % SPINNER.len()], app.status_note)
+        format!("{} {}", SPINNER[app.tick % SPINNER.len()], app.status_note)
     } else if let Some(ref up) = app.update_badge {
         format!("{} · {up}", app.status_note)
     } else {
@@ -1318,14 +1557,10 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(format!("· {db_kb:.1} KB · "), t.dim()),
         Span::styled(status, style_for_tone(t, app.status_tone)),
     ]);
-    let right = Line::styled(
-        "/ commands · @ file · Ctrl+O fold · Ctrl+C×2 quit ",
-        t.dim(),
-    );
 
     f.render_widget(Paragraph::new(left), cols[0]);
     f.render_widget(
-        Paragraph::new(right).alignment(Alignment::Right),
+        Paragraph::new(Line::styled(hint_text, t.dim())).alignment(Alignment::Right),
         cols[1],
     );
 }
@@ -1356,7 +1591,7 @@ pub fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_at_slice, parse_slash_command, truncate};
+    use super::{char_to_byte_idx, parse_at_slice, parse_slash_command, truncate};
 
     #[test]
     fn parses_slash_commands_cleanly() {
@@ -1375,5 +1610,10 @@ mod tests {
     fn truncate_adds_ellipsis_cleanly() {
         assert_eq!(truncate("short", 10), "short");
         assert_eq!(truncate("abcdefghijkl", 6), "abcde…");
+    }
+
+    #[test]
+    fn char_index_handles_unicode_safely() {
+        assert_eq!(char_to_byte_idx("▸ hi", 2), "▸ ".len());
     }
 }
