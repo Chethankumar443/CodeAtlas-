@@ -6,7 +6,7 @@ use codeatlas_lib::{
 };
 use crossterm::{
     cursor::{Hide, Show},
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -17,9 +17,9 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
     Frame, Terminal,
 };
-use std::collections::BTreeSet;
+use std::fs;
 use std::io::{self, Stdout};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -245,7 +245,7 @@ impl TerminalGuard {
     fn enter() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<Stdout>>> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, Hide)?;
+        execute!(stdout, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
         let backend = ratatui::backend::CrosstermBackend::new(stdout);
         Terminal::new(backend)
     }
@@ -254,7 +254,7 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), Show, LeaveAlternateScreen);
+        let _ = execute!(io::stdout(), DisableBracketedPaste, Show, LeaveAlternateScreen);
     }
 }
 
@@ -303,7 +303,7 @@ impl App {
             scroll_offset: 0,
             input: String::new(),
             cursor: 0,
-            history: Vec::new(),
+            history: load_history(),
             history_idx: None,
             popup_idx: 0,
             popup_scroll: 0,
@@ -347,12 +347,8 @@ impl App {
         let Some(id) = self.active_session_id else {
             return;
         };
-        if let Ok(sum) = code_graph::get_graph_summary(id) {
-            let mut set = BTreeSet::new();
-            for sym in sum.top_symbols {
-                set.insert(sym.file_path);
-            }
-            self.file_cache = set.into_iter().collect();
+        if let Ok(files) = code_graph::list_indexed_files(id) {
+            self.file_cache = files;
         }
     }
 
@@ -517,6 +513,7 @@ impl App {
             if self.history.len() > 80 {
                 self.history.remove(0);
             }
+            save_history(&self.history);
         }
         self.push_echo(&raw);
 
@@ -1125,6 +1122,46 @@ impl App {
             self.scroll_offset = 0;
             return;
         }
+        // Standard Readline editing shortcuts
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            match code {
+                KeyCode::Char('a') => {
+                    self.cursor = 0;
+                    return;
+                }
+                KeyCode::Char('e') => {
+                    self.cursor = self.input.chars().count();
+                    return;
+                }
+                KeyCode::Char('u') => {
+                    let byte_idx = char_to_byte_idx(&self.input, self.cursor);
+                    self.input.drain(..byte_idx);
+                    self.cursor = 0;
+                    self.popup_idx = 0;
+                    self.popup_scroll = 0;
+                    return;
+                }
+                KeyCode::Char('w') => {
+                    let before_len = self.cursor;
+                    let mut new_cur = before_len;
+                    let chars: Vec<char> = self.input.chars().collect();
+                    while new_cur > 0 && chars[new_cur - 1].is_whitespace() {
+                        new_cur -= 1;
+                    }
+                    while new_cur > 0 && !chars[new_cur - 1].is_whitespace() {
+                        new_cur -= 1;
+                    }
+                    let start_b = char_to_byte_idx(&self.input, new_cur);
+                    let end_b = char_to_byte_idx(&self.input, before_len);
+                    self.input.drain(start_b..end_b);
+                    self.cursor = new_cur;
+                    self.popup_idx = 0;
+                    self.popup_scroll = 0;
+                    return;
+                }
+                _ => {}
+            }
+        }
 
         if let Some((id, name)) = self.pending_delete.clone() {
             self.pending_delete = None;
@@ -1288,6 +1325,56 @@ fn style_for_tone(theme: &Theme, tone: LineTone) -> Style {
         LineTone::Err => theme.err(),
         LineTone::Echo => theme.accent(),
     }
+}
+
+const MAX_HISTORY_ENTRIES: usize = 80;
+
+fn history_path() -> PathBuf {
+    config::config_dir().join("cli_history")
+}
+
+fn load_history() -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(history_path()) else {
+        return Vec::new();
+    };
+    let mut items: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    if items.len() > MAX_HISTORY_ENTRIES {
+        let start = items.len() - MAX_HISTORY_ENTRIES;
+        items.drain(..start);
+    }
+    items
+}
+
+fn save_history(history: &[String]) {
+    let path = history_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let start = history.len().saturating_sub(MAX_HISTORY_ENTRIES);
+    let body = history[start..].join("\n");
+    let _ = fs::write(path, body);
+}
+
+fn sanitize_paste(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_space = false;
+    for ch in text.chars() {
+        if ch == '\r' || ch == '\n' {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = ch == ' ';
+        }
+    }
+    out.trim_end().to_string()
 }
 
 fn draw(f: &mut Frame, app: &App) {
@@ -1580,10 +1667,17 @@ pub fn run() -> Result<(), String> {
             .map_err(|e| format!("Render error: {e}"))?;
 
         if event::poll(Duration::from_millis(80)).map_err(|e| e.to_string())? {
-            if let Event::Key(key) = event::read().map_err(|e| e.to_string())? {
-                if key.kind == KeyEventKind::Press {
+            match event::read().map_err(|e| e.to_string())? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
                     app.handle_key(key.code, key.modifiers);
                 }
+                Event::Paste(text) => {
+                    let clean = sanitize_paste(&text);
+                    for c in clean.chars() {
+                        app.insert_char(c);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1593,7 +1687,7 @@ pub fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{char_to_byte_idx, parse_at_slice, parse_slash_command, truncate};
+    use super::{char_to_byte_idx, parse_at_slice, parse_slash_command, sanitize_paste, truncate};
 
     #[test]
     fn parses_slash_commands_cleanly() {
@@ -1617,5 +1711,11 @@ mod tests {
     #[test]
     fn char_index_handles_unicode_safely() {
         assert_eq!(char_to_byte_idx("▸ hi", 2), "▸ ".len());
+    }
+
+    #[test]
+    fn sanitizes_bracketed_paste_without_newlines() {
+        assert_eq!(sanitize_paste("foo\r\nbar\nbaz\n"), "foo bar baz");
+        assert_eq!(sanitize_paste("\n\nhello"), "hello");
     }
 }
