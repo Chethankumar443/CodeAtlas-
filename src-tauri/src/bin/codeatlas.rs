@@ -423,7 +423,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
-            return match tui::run() {
+            return match tui::run(None) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -433,6 +433,16 @@ fn main() -> ExitCode {
         }
         print_help();
         return ExitCode::SUCCESS;
+    }
+    if args[0] == "--resume" || args[0] == "-r" {
+        let key = args.get(1).map(|s| s.as_str());
+        return match tui::run(key) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print_help();
@@ -447,7 +457,10 @@ fn main() -> ExitCode {
     let rest = &args[1..];
 
     let res = match sub {
-        "tui" => tui::run(),
+        "tui" => {
+            let resume = flag_value(rest, "--resume").or_else(|| flag_value(rest, "-r"));
+            tui::run(resume.as_deref())
+        }
         "analyze" => cmd_analyze(rest),
         "repos" => cmd_repos(rest),
         "summary" => cmd_summary(rest),

@@ -862,14 +862,31 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[12.5px] font-medium leading-snug">
-                        {thread.title}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="truncate text-[12.5px] font-medium leading-snug">
+                          {thread.title}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider leading-none ${
+                            thread.source === 'cli'
+                              ? 'border-foreground/30 bg-foreground/10 text-foreground'
+                              : 'border-border bg-muted/50 text-muted-foreground'
+                          }`}
+                        >
+                          {thread.source === 'cli' ? 'CLI' : 'Desktop'}
+                        </span>
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
                         {thread.repo_name && (
-                          <span className="truncate max-w-[130px]">{thread.repo_name}</span>
+                          <span className="truncate max-w-[115px]">{thread.repo_name}</span>
                         )}
                         {thread.repo_name && <span>·</span>}
+                        {thread.thread_key && (
+                          <>
+                            <span>{thread.thread_key}</span>
+                            <span>·</span>
+                          </>
+                        )}
                         <span>{thread.message_count} msg</span>
                         <span>·</span>
                         <span>{thread.updated_at.slice(5, 16)}</span>

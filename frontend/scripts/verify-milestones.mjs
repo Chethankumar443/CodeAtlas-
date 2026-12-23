@@ -363,7 +363,7 @@ test('TUI: Single codeatlas binary embeds Ratatui + Crossterm interactive UI sha
   assert.ok(cargo.includes('crossterm ='), 'Missing crossterm dependency in Cargo.toml');
   const cli = read('src-tauri/src/bin/codeatlas.rs');
   assert.ok(cli.includes('mod tui;'), 'codeatlas.rs must load tui module');
-  assert.ok(cli.includes('"tui" => tui::run()'), 'Missing tui subcommand dispatch');
+  assert.ok(cli.includes('"tui" =>') && cli.includes('tui::run('), 'Missing tui subcommand dispatch');
   assert.ok(cli.includes('is_terminal()'), 'Zero-arg CLI should detect TTY before launching TUI');
   const tui = read('src-tauri/src/bin/tui.rs');
   assert.ok(tui.includes('struct TerminalGuard'), 'Missing panic-safe TerminalGuard cleanup');

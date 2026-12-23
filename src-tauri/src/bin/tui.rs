@@ -310,11 +310,14 @@ enum WorkerMsg {
     CopilotDone(Result<String, String>),
 }
 
-/// Panic-safe terminal guard: restores raw mode, alt-screen, mouse, paste, and cursor.
-struct TerminalGuard;
+/// Panic-safe terminal guard: owns the Terminal so Drop ALWAYS restores
+/// raw mode, mouse capture, bracketed paste, cursor, and alternate screen.
+struct TerminalGuard {
+    terminal: Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
+}
 
 impl TerminalGuard {
-    fn enter() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<Stdout>>> {
+    fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
         execute!(
@@ -325,20 +328,23 @@ impl TerminalGuard {
             EnableMouseCapture
         )?;
         let backend = ratatui::backend::CrosstermBackend::new(stdout);
-        Terminal::new(backend)
+        let terminal = Terminal::new(backend)?;
+        Ok(Self { terminal })
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        use std::io::Write;
         let _ = disable_raw_mode();
         let _ = execute!(
-            io::stdout(),
+            self.terminal.backend_mut(),
             DisableMouseCapture,
             DisableBracketedPaste,
             Show,
             LeaveAlternateScreen
         );
+        let _ = self.terminal.backend_mut().flush();
     }
 }
 
@@ -378,6 +384,8 @@ struct App {
     copilot_messages: Vec<llm::ChatMessage>,
     copilot_stream_buf: String,
     copilot_stream_block_idx: Option<usize>,
+    active_thread_id: Option<i64>,
+    active_thread_key: Option<String>,
 
     status_note: String,
     status_tone: LineTone,
@@ -385,7 +393,6 @@ struct App {
     busy: bool,
     tick: usize,
     last_esc: Option<Instant>,
-    last_ctrl_c: Option<Instant>,
     should_quit: bool,
 
     tx: Sender<WorkerMsg>,
@@ -426,13 +433,14 @@ impl App {
             copilot_messages: Vec::new(),
             copilot_stream_buf: String::new(),
             copilot_stream_block_idx: None,
+            active_thread_id: None,
+            active_thread_key: None,
             status_note: String::from("copilot ready"),
             status_tone: LineTone::Dim,
             update_badge: None,
             busy: false,
             tick: 0,
             last_esc: None,
-            last_ctrl_c: None,
             should_quit: false,
             tx,
             rx,
@@ -996,22 +1004,6 @@ impl App {
         ]));
     }
 
-    fn run_help(&mut self) {
-        let mut lines = vec![StyledLine::new("  Commands", LineTone::Bold)];
-        for (cmd, badge, desc, _) in SLASH_COMMANDS {
-            lines.push(StyledLine::new(
-                format!("    {cmd:<12} [{badge}]  {desc}"),
-                LineTone::Normal,
-            ));
-        }
-        lines.push(StyledLine::new("", LineTone::Dim));
-        lines.push(StyledLine::new(
-            "  Shortcuts:  Tab complete · ←→ edit · @file#line · ! cmd · Ctrl+O fold · Wheel/PgUp/PgDn scroll · Alt+↑↓ line · Ctrl+G top · Alt+End bottom · Ctrl+C×2 quit",
-            LineTone::Dim,
-        ));
-        self.push_block(StreamBlock::plain(lines));
-    }
-
     fn spawn_analyze(&mut self, target: String) {
         if self.busy {
             self.push_line("  [WARN] task already running", LineTone::Warn);
@@ -1284,6 +1276,14 @@ impl App {
                                     role: "assistant".into(),
                                     content: final_text.clone(),
                                 });
+                                if let Some(tid) = self.active_thread_id {
+                                    let _ = database::append_chat_message(
+                                        tid,
+                                        "assistant",
+                                        &final_text,
+                                        None,
+                                    );
+                                }
                             }
                             if let Some(idx) = idx_opt {
                                 if let Some(block) = self.stream.get_mut(idx) {
@@ -1314,6 +1314,67 @@ impl App {
         }
     }
 
+    fn ensure_cli_thread(&mut self, title_seed: &str) -> Option<i64> {
+        if let Some(tid) = self.active_thread_id {
+            return Some(tid);
+        }
+        let repo = self.active_session_name();
+        match database::create_chat_thread_with_source(
+            self.active_session_id,
+            &repo,
+            title_seed,
+            "cli",
+        ) {
+            Ok(rec) => {
+                self.active_thread_id = Some(rec.id);
+                self.active_thread_key = Some(rec.thread_key);
+                Some(rec.id)
+            }
+            Err(_) => None,
+        }
+    }
+
+    fn load_resumed_thread(&mut self, key_or_id: &str) {
+        let Ok(Some(thread)) = database::find_chat_thread_by_key_or_id(key_or_id) else {
+            self.push_line(
+                format!("  [WARN] session '{key_or_id}' not found; starting fresh CLI session."),
+                LineTone::Warn,
+            );
+            return;
+        };
+        if let Some(sid) = thread.session_id {
+            if self.sessions.iter().any(|s| s.id == sid) {
+                self.active_session_id = Some(sid);
+                self.refresh_file_cache();
+            }
+        }
+        self.active_thread_id = Some(thread.id);
+        self.active_thread_key = Some(thread.thread_key.clone());
+        let src = if thread.source == "cli" { "CLI" } else { "Desktop" };
+        self.push_line(
+            format!("  Resumed session {} [{}] · {}", thread.thread_key, src, thread.title),
+            LineTone::Dim,
+        );
+        if let Ok(msgs) = database::get_chat_thread_messages(thread.id) {
+            for m in msgs {
+                if m.role == "user" {
+                    self.push_echo(&m.content);
+                } else {
+                    let mut lines = vec![StyledLine::new("  copilot", LineTone::Dim)];
+                    for l in m.content.lines() {
+                        lines.push(StyledLine::new(format!("  {l}"), LineTone::Normal));
+                    }
+                    self.push_block(StreamBlock::collapsible(lines));
+                }
+                self.copilot_messages.push(llm::ChatMessage {
+                    role: m.role,
+                    content: m.content,
+                });
+            }
+        }
+        self.set_status(format!("resumed {}", thread.thread_key), LineTone::Dim);
+    }
+
     fn open_help(&mut self) {
         self.modal = ModalKind::Help;
         self.modal_idx = 0;
@@ -1335,8 +1396,16 @@ impl App {
             return;
         };
 
+        let thread_id = self.ensure_cli_thread(question);
+        if let Some(tid) = thread_id {
+            let _ = database::append_chat_message(tid, "user", question, None);
+        }
+
         let route = code_graph::route_copilot_query(session_id, question);
         if let Some(direct) = route.direct_answer {
+            if let Some(tid) = thread_id {
+                let _ = database::append_chat_message(tid, "assistant", &direct, None);
+            }
             let mut lines = vec![StyledLine::new(
                 "  copilot · tier 0 local graph (0 tok)",
                 LineTone::Dim,
@@ -1857,23 +1926,15 @@ Answer accurately using the repository context below. Cite file paths and line n
     }
 
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
-        if self.modal != ModalKind::None {
-            self.handle_modal_key(code, modifiers);
+        if modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c')) {
+            if let Some(ref flag) = self.copilot_cancel {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.should_quit = true;
             return;
         }
-        if modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c')) {
-            let now = Instant::now();
-            if self
-                .last_ctrl_c
-                .is_some_and(|prev| now.duration_since(prev) < Duration::from_secs(2))
-            {
-                self.should_quit = true;
-            } else {
-                self.last_ctrl_c = Some(now);
-                self.set_input(String::new());
-                self.pending_delete = None;
-                self.set_status("press Ctrl+C again to quit", LineTone::Warn);
-            }
+        if self.modal != ModalKind::None {
+            self.handle_modal_key(code, modifiers);
             return;
         }
 
@@ -2508,9 +2569,9 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let hint_text = if app.modal != ModalKind::None {
         "↑↓ · Enter edit · Tab tab · Esc close "
     } else if area.width >= 96 {
-        "/ cmds · @ file · Ctrl+O fold · PgUp/Wheel scroll · Ctrl+C×2 quit "
+        "/ cmds · @ file · Ctrl+O fold · PgUp/Wheel scroll · Ctrl+C quit "
     } else {
-        "/ cmds · @ file · Wheel scroll · Ctrl+C×2 quit "
+        "/ cmds · @ file · Wheel scroll · Ctrl+C quit "
     };
     let right_w = (hint_text.chars().count() as u16).min(area.width / 2);
 
@@ -2774,7 +2835,7 @@ fn draw_help_modal(f: &mut Frame, app: &App, root: Rect) {
             Line::styled("  Ctrl+O                fold/expand output", t.dim()),
             Line::styled("  Ctrl+A/E/U/W          line edit", t.dim()),
             Line::styled("  Esc                   stop stream / close", t.dim()),
-            Line::styled("  Ctrl+C ×2             quit", t.dim()),
+            Line::styled("  Ctrl+C                quit & print session key", t.dim()),
         ];
         if d_inner.height < 18 {
             d_lines.truncate(d_inner.height as usize);
@@ -2949,15 +3010,20 @@ fn draw_models_modal(f: &mut Frame, app: &App, root: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-pub fn run() -> Result<(), String> {
-    let mut terminal =
-        TerminalGuard::enter().map_err(|e| format!("Failed to init terminal: {e}"))?;
+pub fn run(resume: Option<&str>) -> Result<(), String> {
     let mut app = App::new();
+    if let Some(key) = resume {
+        app.load_resumed_thread(key);
+    }
+
+    let mut guard =
+        TerminalGuard::enter().map_err(|e| format!("Failed to init terminal: {e}"))?;
 
     while !app.should_quit {
         app.tick = app.tick.wrapping_add(1);
         app.poll_worker();
-        terminal
+        guard
+            .terminal
             .draw(|f| draw(f, &mut app))
             .map_err(|e| format!("Render error: {e}"))?;
 
@@ -3001,6 +3067,38 @@ pub fn run() -> Result<(), String> {
             }
         }
     }
+
+    // Explicitly drop TerminalGuard BEFORE printing exit summary so we are
+    // cleanly back in the parent terminal with zero overlap.
+    drop(guard);
+
+    let repo = app.active_session_name();
+    let (session_key, synced) = if let Some(ref key) = app.active_thread_key {
+        (key.clone(), true)
+    } else {
+        // Ensure a CLI session key exists and is synced to Desktop Recent chats
+        let fallback_title = format!("CLI session · {repo}");
+        match database::create_chat_thread_with_source(
+            app.active_session_id,
+            &repo,
+            &fallback_title,
+            "cli",
+        ) {
+            Ok(t) => (t.thread_key, true),
+            Err(_) => (format!("ca_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), false),
+        }
+    };
+
+    println!();
+    println!("  CodeAtlas v{VERSION} · session ended");
+    println!("  ────────────────────────────────────────────────────────");
+    println!("  Session Key : {session_key}  [CLI]");
+    println!("  Repository  : {repo}");
+    println!("  Resume CLI  : codeatlas --resume {session_key}");
+    if synced {
+        println!("  Desktop App : synced to Recent chats [CLI]");
+    }
+    println!();
 
     Ok(())
 }
