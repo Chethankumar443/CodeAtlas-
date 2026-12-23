@@ -526,7 +526,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ theme, onToggleTheme
                   {
                     mcpServers: {
                       codeatlas: {
-                        command: 'gris-desktop.exe',
+                        command: 'git-reverse-desktop.exe',
                         args: ['--mcp'],
                       },
                     },
