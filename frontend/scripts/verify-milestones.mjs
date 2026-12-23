@@ -320,5 +320,15 @@ test('Phase B: Standalone codeatlas CLI binary implements all 8 subcommands and 
   assert.ok(cli.includes('--json'), 'Missing --json output flag in CLI');
 });
 
+test('Phase D: CHANGELOG.md and RELEASE_NOTES_v2.1.0.md document v2.1.0 and list all Windows, macOS, and Linux assets', () => {
+  const changelog = read('CHANGELOG.md');
+  const notes = read('RELEASE_NOTES_v2.1.0.md');
+  assert.ok(changelog.includes('## [2.1.0]'), 'Missing v2.1.0 section in CHANGELOG.md');
+  assert.ok(notes.includes('codeatlas-cli-windows-x64.exe'), 'Missing Windows CLI asset in RELEASE_NOTES_v2.1.0.md');
+  assert.ok(notes.includes('codeatlas-cli-macos-x64'), 'Missing macOS CLI asset in RELEASE_NOTES_v2.1.0.md');
+  assert.ok(notes.includes('codeatlas-cli-linux-x64'), 'Missing Linux CLI asset in RELEASE_NOTES_v2.1.0.md');
+  assert.ok(notes.includes('.msi') && notes.includes('.dmg') && notes.includes('.AppImage') && notes.includes('.deb'), 'Missing platform desktop bundle listings in RELEASE_NOTES_v2.1.0.md');
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);
