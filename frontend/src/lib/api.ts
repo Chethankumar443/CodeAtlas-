@@ -158,6 +158,25 @@ export interface ChatRouteMeta {
   matched_symbols: number;
 }
 
+export interface ChatThreadRecord {
+  id: number;
+  session_id?: number | null;
+  repo_name: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoredChatMessage {
+  id: number;
+  thread_id: number;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  route_meta_json?: string | null;
+  created_at: string;
+}
+
 export interface ChangedFileEntry {
   path: string;
   status: string;
@@ -639,6 +658,82 @@ export class ApiService {
   static async stopChatStream(): Promise<void> {
     if (isTauriRuntime()) {
       await tauriInvoke<void>('cmd_stop_chat');
+    }
+  }
+
+  /**
+   * List persisted Copilot chat threads sorted by latest activity
+   */
+  static async listChatThreads(): Promise<ChatThreadRecord[]> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<ChatThreadRecord[]>('cmd_list_chat_threads');
+    }
+    return [];
+  }
+
+  /**
+   * Load messages for a persisted Copilot chat thread
+   */
+  static async getChatMessages(threadId: number): Promise<StoredChatMessage[]> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<StoredChatMessage[]>('cmd_get_chat_messages', { threadId });
+    }
+    return [];
+  }
+
+  /**
+   * Create a new persisted Copilot chat thread
+   */
+  static async createChatThread(
+    sessionId: number | null | undefined,
+    repoName: string,
+    title: string,
+  ): Promise<ChatThreadRecord> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<ChatThreadRecord>('cmd_create_chat_thread', {
+        sessionId: sessionId ?? null,
+        repoName,
+        title,
+      });
+    }
+    const now = new Date().toISOString();
+    return {
+      id: Date.now(),
+      session_id: sessionId ?? null,
+      repo_name: repoName,
+      title,
+      message_count: 0,
+      created_at: now,
+      updated_at: now,
+    };
+  }
+
+  /**
+   * Append a message turn to a persisted Copilot chat thread
+   */
+  static async appendChatMessage(
+    threadId: number,
+    role: 'user' | 'assistant',
+    content: string,
+    routeMeta?: ChatRouteMeta,
+  ): Promise<number> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<number>('cmd_append_chat_message', {
+        threadId,
+        role,
+        content,
+        routeMetaJson: routeMeta ? JSON.stringify(routeMeta) : null,
+      });
+    }
+    return Date.now();
+  }
+
+  /**
+   * Delete a persisted Copilot chat thread and its messages
+   */
+  static async deleteChatThread(threadId: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('cmd_delete_chat_thread', { threadId });
     }
   }
 

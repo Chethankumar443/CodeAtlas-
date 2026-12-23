@@ -11,6 +11,10 @@ import {
   SquareIcon,
   CodeIcon,
   CopyIcon,
+  HistoryIcon,
+  PlusIcon,
+  TrashIcon,
+  CommentDiscussionIcon,
 } from '@primer/octicons-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -40,7 +44,7 @@ import { AgentThinking, type ThinkingStep } from '@/components/ui/agent-thinking
 import { AgentStudioAvatar, type AgentAvatarState } from '@/components/ui/agent-avatar';
 import { MarkdownMessage } from '@/components/ai-elements/markdown-message';
 import { CodeBlock } from '@/components/ai-elements/code-block';
-import { ApiService, type ChatRouteMeta, type FileSlice } from '../../lib/api';
+import { ApiService, type ChatRouteMeta, type ChatThreadRecord, type FileSlice } from '../../lib/api';
 import { predictQueryRoute } from '../../lib/copilot-utils';
 import type { ChatMessage, SessionHistoryItem } from '../../types';
 
@@ -74,6 +78,12 @@ function extractErrorMessage(err: unknown): string {
   return 'Check your provider settings, model selection, and API key in Settings.';
 }
 
+function makeThreadTitle(text: string): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'New chat';
+  return cleaned.length > 56 ? `${cleaned.slice(0, 56).trim()}…` : cleaned;
+}
+
 export const ChatCopilot: React.FC<ChatCopilotProps> = ({
   initialPromptText = '',
   sessionId,
@@ -92,6 +102,12 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
   const [repoPickerOpen, setRepoPickerOpen] = useState(false);
   const [selectedSessionId, setSelectedSessionId] = useState<number | undefined>(sessionId);
   const [selectedRepoLabel, setSelectedRepoLabel] = useState<string>(activeRepoName || '');
+
+  // Persisted Copilot chat history (ChatGPT-style recent threads)
+  const [threads, setThreads] = useState<ChatThreadRecord[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<number | null>(null);
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const [threadsLoading, setThreadsLoading] = useState(false);
 
   // Milestone 2: Citation code-preview Sheet state
   const [citationOpen, setCitationOpen] = useState(false);
@@ -130,9 +146,85 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
       .catch(() => {});
   }, [selectedSessionId]);
 
+  const refreshThreads = useCallback(async () => {
+    setThreadsLoading(true);
+    try {
+      const items = await ApiService.listChatThreads();
+      setThreads(items || []);
+    } catch {
+      // ignore in non-Tauri browser preview
+    } finally {
+      setThreadsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadRepoHistory();
   }, [loadRepoHistory]);
+
+  useEffect(() => {
+    refreshThreads();
+  }, [refreshThreads]);
+
+  const handleNewChat = () => {
+    if (loading) return;
+    setActiveThreadId(null);
+    setMessages([]);
+    setLastError(false);
+    setStreamingText('');
+    setActiveRouteMeta(null);
+    setThreadsOpen(false);
+  };
+
+  const handleSelectThread = async (thread: ChatThreadRecord) => {
+    if (loading) return;
+    setActiveThreadId(thread.id);
+    setLastError(false);
+    setStreamingText('');
+    setActiveRouteMeta(null);
+    if (thread.session_id) {
+      setSelectedSessionId(thread.session_id);
+      if (thread.repo_name) {
+        setSelectedRepoLabel(thread.repo_name);
+        onSelectSession?.(thread.session_id, thread.repo_name);
+      }
+    }
+    try {
+      const stored = await ApiService.getChatMessages(thread.id);
+      const hydrated: RichChatMessage[] = stored.map((m) => {
+        let routeMeta: ChatRouteMeta | undefined;
+        if (m.route_meta_json) {
+          try {
+            routeMeta = JSON.parse(m.route_meta_json) as ChatRouteMeta;
+          } catch {}
+        }
+        return {
+          id: `db-${m.id}`,
+          role: m.role === 'user' ? 'user' : 'assistant',
+          content: m.content,
+          timestamp: m.created_at,
+          routeMeta,
+        };
+      });
+      setMessages(hydrated);
+    } catch {
+      setMessages([]);
+    }
+    setThreadsOpen(false);
+  };
+
+  const handleDeleteThread = async (threadId: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await ApiService.deleteChatThread(threadId);
+      setThreads((prev) => prev.filter((t) => t.id !== threadId));
+      if (activeThreadId === threadId) {
+        setActiveThreadId(null);
+        setMessages([]);
+        setLastError(false);
+      }
+    } catch {}
+  };
 
   useEffect(() => {
     if (initialPromptText) {
@@ -256,6 +348,23 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
     setStreamingText('');
     setActiveRouteMeta(null);
 
+    let threadId = activeThreadId;
+    try {
+      if (!threadId) {
+        const created = await ApiService.createChatThread(
+          selectedSessionId ?? null,
+          selectedRepoLabel || '',
+          makeThreadTitle(content),
+        );
+        threadId = created.id;
+        setActiveThreadId(created.id);
+      }
+      await ApiService.appendChatMessage(threadId, 'user', content);
+      refreshThreads();
+    } catch {
+      // Non-fatal in browser preview
+    }
+
     try {
       const fullReply = await ApiService.streamChatMessage(
         content,
@@ -263,6 +372,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
         selectedSessionId ? String(selectedSessionId) : undefined,
       );
       const finalContent = (fullReply || streamingRef.current || 'No response received.').trim();
+      const meta = routeMetaRef.current ?? undefined;
       setMessages((prev) => [
         ...prev,
         {
@@ -270,22 +380,33 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
           role: 'assistant',
           content: finalContent,
           timestamp: new Date().toISOString(),
-          routeMeta: routeMetaRef.current ?? undefined,
+          routeMeta: meta,
         },
       ]);
+      if (threadId) {
+        ApiService.appendChatMessage(threadId, 'assistant', finalContent, meta)
+          .then(() => refreshThreads())
+          .catch(() => {});
+      }
     } catch (err: unknown) {
       setLastError(true);
       const partial = streamingRef.current.trim();
       const errMsg = extractErrorMessage(err);
+      const errorContent = partial ? `${partial}\n\n[Stopped: ${errMsg}]` : `Request failed: ${errMsg}`;
       setMessages((prev) => [
         ...prev,
         {
           id: `e-${Date.now()}`,
           role: 'assistant',
-          content: partial ? `${partial}\n\n[Stopped: ${errMsg}]` : `Request failed: ${errMsg}`,
+          content: errorContent,
           timestamp: new Date().toISOString(),
         },
       ]);
+      if (threadId) {
+        ApiService.appendChatMessage(threadId, 'assistant', errorContent)
+          .then(() => refreshThreads())
+          .catch(() => {});
+      }
     } finally {
       streamingRef.current = '';
       setStreamingText('');
@@ -558,17 +679,31 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                     </Button>
                   </PopoverPopup>
                 </Popover>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setThreadsOpen(true);
+                    refreshThreads();
+                  }}
+                  title="Open recent Copilot chats"
+                  aria-label="Recent chats"
+                >
+                  <HistoryIcon size={12} />
+                  <span>Chats{threads.length > 0 ? ` (${threads.length})` : ''}</span>
+                </Button>
                 {messages.length > 0 && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="xs"
-                    onClick={() => setMessages([])}
+                    onClick={handleNewChat}
                     disabled={loading}
-                    title="Clear conversation"
+                    title="Start a new chat"
                   >
-                    <SyncIcon size={12} />
-                    <span>Clear</span>
+                    <PlusIcon size={12} />
+                    <span>New chat</span>
                   </Button>
                 )}
               </ComposerActionGroup>
@@ -657,6 +792,93 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                 maxHeightClass="max-h-[calc(100vh-190px)]"
               />
             ) : null}
+          </div>
+        </SheetPopup>
+      </Sheet>
+      {/* Persisted Copilot Chat History Slide-Out Sheet */}
+      <Sheet open={threadsOpen} onOpenChange={setThreadsOpen}>
+        <SheetPopup side="left" className="max-w-sm p-0 flex flex-col">
+          <SheetHeader className="border-b border-border px-5 py-4 pr-12">
+            <SheetTitle className="flex items-center gap-2 text-[14px]">
+              <CommentDiscussionIcon size={15} />
+              <span>Recent chats</span>
+            </SheetTitle>
+            <SheetDescription className="text-[12px]">
+              Local SQLite conversations sorted by latest activity.
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="border-b border-border px-4 py-2.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="w-full justify-center"
+              onClick={handleNewChat}
+              disabled={loading}
+            >
+              <PlusIcon size={12} />
+              <span>New chat</span>
+            </Button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
+            {threadsLoading && threads.length === 0 ? (
+              <div className="px-3 py-8 text-center text-[12px] text-muted-foreground">
+                Loading recent chats…
+              </div>
+            ) : threads.length === 0 ? (
+              <div className="px-3 py-8 text-center text-[12px] text-muted-foreground">
+                No saved conversations yet. Send a message to start a thread.
+              </div>
+            ) : (
+              threads.map((thread) => {
+                const isActive = thread.id === activeThreadId;
+                return (
+                  <div
+                    key={thread.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => handleSelectThread(thread)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectThread(thread);
+                      }
+                    }}
+                    className={`group flex items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                      isActive
+                        ? 'border-border bg-accent text-foreground'
+                        : 'border-transparent hover:bg-accent/50 text-foreground/90'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[12.5px] font-medium leading-snug">
+                        {thread.title}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {thread.repo_name && (
+                          <span className="truncate max-w-[130px]">{thread.repo_name}</span>
+                        )}
+                        {thread.repo_name && <span>·</span>}
+                        <span>{thread.message_count} msg</span>
+                        <span>·</span>
+                        <span>{thread.updated_at.slice(5, 16)}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteThread(thread.id, e)}
+                      aria-label={`Delete chat ${thread.title}`}
+                      title="Delete chat"
+                      className="mt-0.5 shrink-0 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 cursor-pointer"
+                    >
+                      <TrashIcon size={12} />
+                    </button>
+                  </div>
+                );
+              })
+            )}
           </div>
         </SheetPopup>
       </Sheet>

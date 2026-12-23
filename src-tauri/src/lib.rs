@@ -13,8 +13,9 @@ use config::{
     set_api_key, set_github_token, AppConfig,
 };
 use database::{
-    delete_session, get_session, health_stats, insert_session, list_sessions, HealthStats,
-    SessionRecord,
+    append_chat_message, create_chat_thread, delete_chat_thread, delete_session,
+    get_chat_thread_messages, get_session, health_stats, insert_session, list_chat_threads,
+    list_sessions, ChatMessageRecord, ChatThreadRecord, HealthStats, SessionRecord,
 };
 use llm::{fetch_models, generate_completion, generate_completion_stream, ChatMessage};
 use serde::{Deserialize, Serialize};
@@ -709,6 +710,40 @@ fn cmd_compute_blast_radius(session_id: i64) -> Result<diff_audit::BlastRadiusRe
     diff_audit::compute_blast_radius(session_id)
 }
 
+#[tauri::command]
+fn cmd_list_chat_threads() -> Result<Vec<ChatThreadRecord>, String> {
+    list_chat_threads()
+}
+
+#[tauri::command]
+fn cmd_get_chat_messages(thread_id: i64) -> Result<Vec<ChatMessageRecord>, String> {
+    get_chat_thread_messages(thread_id)
+}
+
+#[tauri::command]
+fn cmd_create_chat_thread(
+    session_id: Option<i64>,
+    repo_name: String,
+    title: String,
+) -> Result<ChatThreadRecord, String> {
+    create_chat_thread(session_id, &repo_name, &title)
+}
+
+#[tauri::command]
+fn cmd_append_chat_message(
+    thread_id: i64,
+    role: String,
+    content: String,
+    route_meta_json: Option<String>,
+) -> Result<i64, String> {
+    append_chat_message(thread_id, &role, &content, route_meta_json.as_deref())
+}
+
+#[tauri::command]
+fn cmd_delete_chat_thread(thread_id: i64) -> Result<(), String> {
+    delete_chat_thread(thread_id)
+}
+
 pub fn run_mcp_server() {
     mcp::run_stdio_mcp_server();
 }
@@ -817,6 +852,11 @@ pub fn run() {
             cmd_stop_chat,
             cmd_export_prompt,
             cmd_compute_blast_radius,
+            cmd_list_chat_threads,
+            cmd_get_chat_messages,
+            cmd_create_chat_thread,
+            cmd_append_chat_message,
+            cmd_delete_chat_thread,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GRIS Tauri desktop application");

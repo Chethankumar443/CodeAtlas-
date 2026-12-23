@@ -29,6 +29,27 @@ pub struct HealthStats {
     pub disk_free_gb: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatThreadRecord {
+    pub id: i64,
+    pub session_id: Option<i64>,
+    pub repo_name: String,
+    pub title: String,
+    pub message_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessageRecord {
+    pub id: i64,
+    pub thread_id: i64,
+    pub role: String,
+    pub content: String,
+    pub route_meta_json: Option<String>,
+    pub created_at: String,
+}
+
 pub fn db_path() -> PathBuf {
     config_dir().join("git_reverse.db")
 }
@@ -80,7 +101,26 @@ pub fn open_db() -> Result<Connection, String> {
              from_file TEXT NOT NULL,
              to_module TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_graph_edges_session ON graph_edges(session_id, from_file);",
+         CREATE INDEX IF NOT EXISTS idx_graph_edges_session ON graph_edges(session_id, from_file);
+         CREATE TABLE IF NOT EXISTS chat_threads (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             session_id INTEGER,
+             repo_name TEXT DEFAULT '',
+             title TEXT NOT NULL,
+             message_count INTEGER DEFAULT 0,
+             created_at TEXT NOT NULL,
+             updated_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_chat_threads_updated ON chat_threads(updated_at DESC, id DESC);
+         CREATE TABLE IF NOT EXISTS chat_messages (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             thread_id INTEGER NOT NULL,
+             role TEXT NOT NULL,
+             content TEXT NOT NULL,
+             route_meta_json TEXT,
+             created_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, id ASC);",
     )
     .map_err(|e| e.to_string())?;
     Ok(conn)
@@ -231,4 +271,134 @@ pub fn health_stats() -> Result<HealthStats, String> {
         db_size_kb,
         disk_free_gb: 0.0,
     })
+}
+
+pub fn create_chat_thread(
+    session_id: Option<i64>,
+    repo_name: &str,
+    title: &str,
+) -> Result<ChatThreadRecord, String> {
+    let conn = open_db()?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let clean_title = {
+        let t = title.trim();
+        if t.is_empty() {
+            "New chat".to_string()
+        } else {
+            t.chars().take(120).collect()
+        }
+    };
+    conn.execute(
+        "INSERT INTO chat_threads (session_id, repo_name, title, message_count, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 0, ?4, ?4)",
+        params![session_id, repo_name.trim(), clean_title, now],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    Ok(ChatThreadRecord {
+        id,
+        session_id,
+        repo_name: repo_name.trim().to_string(),
+        title: clean_title,
+        message_count: 0,
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+pub fn list_chat_threads() -> Result<Vec<ChatThreadRecord>, String> {
+    let conn = open_db()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, session_id, repo_name, title, message_count, created_at, updated_at
+             FROM chat_threads
+             ORDER BY updated_at DESC, id DESC
+             LIMIT 100",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(ChatThreadRecord {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                repo_name: row.get(2)?,
+                title: row.get(3)?,
+                message_count: row.get(4)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for item in rows.flatten() {
+        out.push(item);
+    }
+    Ok(out)
+}
+
+pub fn get_chat_thread_messages(thread_id: i64) -> Result<Vec<ChatMessageRecord>, String> {
+    let conn = open_db()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, thread_id, role, content, route_meta_json, created_at
+             FROM chat_messages
+             WHERE thread_id = ?1
+             ORDER BY id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![thread_id], |row| {
+            Ok(ChatMessageRecord {
+                id: row.get(0)?,
+                thread_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                route_meta_json: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for item in rows.flatten() {
+        out.push(item);
+    }
+    Ok(out)
+}
+
+pub fn append_chat_message(
+    thread_id: i64,
+    role: &str,
+    content: &str,
+    route_meta_json: Option<&str>,
+) -> Result<i64, String> {
+    let conn = open_db()?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    conn.execute(
+        "INSERT INTO chat_messages (thread_id, role, content, route_meta_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![thread_id, role, content, route_meta_json, now],
+    )
+    .map_err(|e| e.to_string())?;
+    let msg_id = conn.last_insert_rowid();
+    let _ = conn.execute(
+        "UPDATE chat_threads
+         SET message_count = message_count + 1, updated_at = ?1
+         WHERE id = ?2",
+        params![now, thread_id],
+    );
+    Ok(msg_id)
+}
+
+pub fn delete_chat_thread(thread_id: i64) -> Result<(), String> {
+    let conn = open_db()?;
+    let _ = conn.execute(
+        "DELETE FROM chat_messages WHERE thread_id = ?1",
+        params![thread_id],
+    );
+    conn.execute(
+        "DELETE FROM chat_threads WHERE id = ?1",
+        params![thread_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
