@@ -1,4 +1,7 @@
+mod tui;
+
 use codeatlas_lib::{analyzer, code_graph, config, database, diff_audit, export, mcp, updater};
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -6,12 +9,14 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn print_help() {
     println!(
-        "CodeAtlas CLI v{VERSION} — Local-First Code Graph, Secret Redaction & MCP Tooling
+        "CodeAtlas CLI v{VERSION} — Local-First Code Graph, Interactive TUI & MCP Tooling
 
 USAGE:
+  codeatlas                                  Launch interactive Ratatui terminal UI (when in a TTY)
   codeatlas <command> [arguments] [options]
 
 COMMANDS:
+  tui                                        Launch interactive Ratatui terminal UI
   analyze <path|url> [--budget N] [--json]   Index a local folder or GitHub repo into SQLite
   repos [--query TEXT] [--json]              List all locally indexed repositories
   summary [--session ID] [--json]            Show file, symbol, edge counts & top symbols
@@ -416,7 +421,20 @@ fn cmd_open() -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+    if args.is_empty() {
+        if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+            return match tui::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+    if matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print_help();
         return ExitCode::SUCCESS;
     }
@@ -429,6 +447,7 @@ fn main() -> ExitCode {
     let rest = &args[1..];
 
     let res = match sub {
+        "tui" => tui::run(),
         "analyze" => cmd_analyze(rest),
         "repos" => cmd_repos(rest),
         "summary" => cmd_summary(rest),

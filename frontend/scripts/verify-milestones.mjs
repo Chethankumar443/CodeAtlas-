@@ -357,5 +357,21 @@ test('Updater: coss UI UpdateNotifier and Rust updater preserve user data across
   assert.ok(topbar.includes('<UpdateNotifier'), 'UpdateNotifier must be mounted in Topbar');
 });
 
+test('TUI: Single codeatlas binary embeds Ratatui + Crossterm interactive UI sharing codeatlas_lib', () => {
+  const cargo = read('src-tauri/Cargo.toml');
+  assert.ok(cargo.includes('ratatui ='), 'Missing ratatui dependency in Cargo.toml');
+  assert.ok(cargo.includes('crossterm ='), 'Missing crossterm dependency in Cargo.toml');
+  const cli = read('src-tauri/src/bin/codeatlas.rs');
+  assert.ok(cli.includes('mod tui;'), 'codeatlas.rs must load tui module');
+  assert.ok(cli.includes('"tui" => tui::run()'), 'Missing tui subcommand dispatch');
+  assert.ok(cli.includes('is_terminal()'), 'Zero-arg CLI should detect TTY before launching TUI');
+  const tui = read('src-tauri/src/bin/tui.rs');
+  assert.ok(tui.includes('struct TerminalGuard'), 'Missing panic-safe TerminalGuard cleanup');
+  assert.ok(tui.includes('mpsc::channel'), 'Missing non-blocking background worker channel');
+  for (const view of ['draw_repos', 'draw_search', 'draw_summary', 'draw_audit', 'draw_export_modal']) {
+    assert.ok(tui.includes(`fn ${view}`), `Missing TUI view ${view}`);
+  }
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);
