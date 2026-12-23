@@ -1,37 +1,44 @@
 # Changelog
 
-All notable changes to the **Git Reverse Intelligence System (GRIS)** will be documented in this file.
+All notable changes to **CodeAtlas** are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
----
-
-## [1.1.0] - 2026-08-07
+## [2.1.0] - 2026-12-23
 
 ### Added
-- **Windows Installer & Setup**: Introduced Inno Setup release workflow generating single executable installer (`GitReverse-Setup-1.1.0.exe`).
-- **Desktop Shortcut Support**: Automated creation and registration of Windows Desktop (`Git Reverse.lnk`) and Start Menu shortcuts.
-- **Checksum Integrity Verification**: Automatic SHA-256 hash calculation for release artifacts (`SHA256SUMS.txt`).
-- **GitHub Actions Release Workflow**: Added `.github/workflows/release.yml` automated draft release workflow triggered on version tags.
+- **Standalone `codeatlas` CLI (`src-tauri/src/bin/codeatlas.rs`):** Native command-line companion sharing `codeatlas_lib` and the local SQLite Code Graph (`codeatlas.db`) with `codeatlas-desktop`. Supports `analyze`, `repos`, `search`, `slice`, `neighbors`, `audit`, `export`, and `mcp` plus `--json` output for scripting and AI agent pipelines.
+- **Cross-Platform Desktop + CLI Release Pipeline (`.github/workflows/release.yml`):** Automated GitHub Actions matrix building **Windows** (`.msi`, `codeatlas-desktop.exe`, `codeatlas-cli-windows-x64.exe`), **macOS** (`.dmg`, `codeatlas-cli-macos-x64`), and **Linux** (`.AppImage`, `.deb`, `codeatlas-cli-linux-x64`) with curated release notes and resilient artifact publishing.
+- **Zero-Legacy Verification Gate (`frontend/scripts/verify-milestones.mjs`):** Expanded automated verification suite to 20+ deterministic checks covering IPC parity, CLI subcommands, rebrand hygiene, light-theme nav contrast, and cross-platform CI.
 
 ### Changed
-- **UI/UX & Typography Overhaul**: Standardized enterprise typography font stack (`-apple-system`, `Segoe UI`, `Inter`) across all workspace views.
-- **Theme Palette Calibration**: Calibrated light and dark mode design tokens in `styles.py` for high-contrast legibility and refined card borders.
-- **PAT Setup Guide Card**: Redesigned GitHub Personal Access Token setup card in Settings view with theme-aware `g-info-card` callouts.
-- **Single Source Versioning**: Consolidated application version metadata across GUI, spec files, and installer configuration into `app/_version.py`.
+- **Complete Rebrand to CodeAtlas (`v2.1.0`):** Renamed crate/binary (`codeatlas-desktop`, `codeatlas_lib`, `codeatlas`), Tauri bundle (`CodeAtlas`, `com.chethankumar.codeatlas`), frontend package (`codeatlas-desktop-ui`), storage paths (`CodeAtlas/codeatlas.db`, `codeatlas_config.json`, `logs/codeatlas.log`), OS keyring service (`CodeAtlas`), window events (`codeatlas:*`), and MCP config snippets (`codeatlas mcp`).
+- **Seamless Legacy Migration:** Automatic one-time copy/fallback from legacy `GitReverse` config, SQLite DB, OS keyring (`GitReverseDesktop`), and `localStorage` state so existing indexed repositories and saved API keys carry over safely.
+- **Streamlined Monorepo:** Removed unused Python FastAPI (`workspace/`) and unused Rust server (`crates/`) side-services so CodeAtlas is a focused, pure Rust + Tauri v2 + React 19 workbench.
 
 ### Fixed
-- **Health Center Status Badges**: Resolved doubled status badge text bug ("OK OK" -> "OK") in `health_view.py`.
-- **Live Theme Repolish**: Enhanced recursive widget unpolish/re-polish pass for instant theme switching without requiring application restart.
-- **Monospace Text Gaps**: Fixed Qt RichText code block spacing bugs on setup instructions.
+- **Light-Theme FloatingNav Progress Badge Contrast:** Fixed invisible white-on-white active progress badge (`03/03`) in light mode by using an inverted translucent pill (`bg-background/15 border-background/30 text-background`).
 
 ---
 
-## [1.0.0] - 2026-08-01
+## [2.0.1] - 2026-12-23
 
 ### Added
-- Initial public desktop application release of **Git Reverse**.
-- Repository ingestion engine supporting SQLite/FTS5 hybrid search indexing.
-- Native PySide6 Qt6 desktop interface with BYOK (Bring Your Own Key) model picker.
-- Multi-provider LLM support (OpenRouter, Groq, OpenAI, DeepSeek, Ollama Local).
+- **Persisted Copilot Chat History:** Local SQLite `chat_threads` and `chat_messages` tables with a slide-out **Recent chats** drawer, auto-titling, thread switching, **New chat**, and inline delete.
+- **Directional Copilot Turn Animations:** Framer Motion right-aligned user bubbles and left-aligned editorial assistant blocks with `AnimatePresence` handoff from `AgentThinking`.
+- **Cross-Platform Install Documentation:** Added Windows PowerShell, macOS, Linux, and npm wrapper status instructions to `README.md`.
+
+### Fixed
+- **Copilot Composer Clear Glitch:** Removed the `if (!text)` guard so typed or pasted text always clears immediately on Send/Enter submit.
+- **macOS CI Runner Reliability:** Switched macOS builds from congested arm64 runners to `macos-15-intel` and allowed succeeded OS builds to publish even if one runner encounters an outage.
+
+---
+
+## [2.0.0] - 2026-12-22
+
+### Added
+- **Local SQLite Code Graph & 3-Tier Query Router:** Multi-language symbol and import-edge indexer (WAL + FTS5) with 0-token Tier 0 structural queries and Pre-Send Token Meter.
+- **AI Elements Copilot & Clickable `file:line` Citations:** Syntax-highlighted code blocks, GFM tables, and right-side code slice preview drawer.
+- **Local Stdio MCP Server (`--mcp`):** Read-only JSON-RPC 2.0 server exposing 5 code-graph tools to Cursor, Claude Desktop, and Windsurf.
+- **Offline Blast-Radius Diff Analyzer & License Risk Badges:** Local git diff impact analysis, secret scanning, SPDX license classification, and 5 export formats (`AGENTS.md`, `.cursorrules`, `CLAUDE.md`, `Markdown`, `PDF`) with Local Redaction Certificates.
+- **Floating Glassmorphism Top Navigation & Transparent App Icons:** Replaced left sidebar with a Framer Motion floating top navigation bar and regenerated transparent 5×5 Grid Shaper icons.
