@@ -5,6 +5,7 @@ use codeatlas_lib::{
     export, updater,
 };
 use crossterm::{
+    cursor::{Hide, Show},
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -13,7 +14,10 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{
+        Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
+        Wrap,
+    },
     Frame, Terminal,
 };
 use std::io::{self, Stdout};
@@ -22,25 +26,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-// Modern OpenCode / Antigravity inspired palette (true-color dark surfaces)
-const BG_CANVAS: Color = Color::Rgb(11, 13, 18);
-const BG_SIDEBAR: Color = Color::Rgb(15, 19, 26);
-const BG_ELEVATED: Color = Color::Rgb(21, 26, 36);
-const BG_HIGHLIGHT: Color = Color::Rgb(30, 41, 59);
-const FG_PRIMARY: Color = Color::Rgb(235, 240, 248);
-const FG_SECONDARY: Color = Color::Rgb(148, 163, 184);
-const FG_MUTED: Color = Color::Rgb(90, 102, 122);
-const ACCENT: Color = Color::Rgb(96, 165, 250);      // crisp sky blue
-const ACCENT_SOFT: Color = Color::Rgb(56, 189, 248);
-const OK_COLOR: Color = Color::Rgb(52, 211, 153);     // emerald
-const WARN_COLOR: Color = Color::Rgb(251, 191, 36);   // amber
-const ERR_COLOR: Color = Color::Rgb(248, 113, 113);   // rose
-const BORDER_SUBTLE: Color = Color::Rgb(38, 46, 62);
-
 const EXPORT_FORMATS: [(&str, &str); 5] = [
-    ("agents_md", "AGENTS.md     universal AI agent instructions"),
-    ("cursorrules", ".cursorrules  Cursor IDE project rules"),
-    ("claude_md", "CLAUDE.md     Claude Code context guide"),
+    ("agents_md", "AGENTS.md     universal agent instructions"),
+    ("cursorrules", ".cursorrules  Cursor IDE rules"),
+    ("claude_md", "CLAUDE.md     Claude Code guide"),
     ("markdown", "Markdown      full architecture digest"),
     ("pdf", "PDF           offline printable report"),
 ];
@@ -48,16 +37,90 @@ const EXPORT_FORMATS: [(&str, &str); 5] = [
 const SLASH_COMMANDS: [(&str, &str); 9] = [
     ("/analyze <path|url>", "Index a local folder or GitHub repository"),
     ("/search <query>", "0-token FTS5 symbol search"),
-    ("/summary", "Show file, symbol & edge counts"),
-    ("/audit", "Offline git blast-radius & license risk"),
+    ("/summary", "Show file, symbol & import-edge counts"),
+    ("/audit", "Offline git blast-radius & license check"),
     ("/export", "Export with Local Redaction Certificate"),
-    ("/repos", "Switch or manage indexed repositories"),
+    ("/repos", "Manage indexed repositories"),
     ("/update", "Check GitHub Releases for updates"),
-    ("/help", "Show keyboard shortcuts"),
+    ("/help", "Keyboard shortcuts"),
     ("/quit", "Exit CodeAtlas"),
 ];
 
-const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+
+/// Monochrome-first theme that inherits the user's terminal background (works on
+/// both light and dark terminals) and respects the standard `NO_COLOR` env var.
+#[derive(Debug, Clone, Copy)]
+struct Theme {
+    no_color: bool,
+    accent: Color,
+}
+
+impl Theme {
+    fn detect() -> Self {
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        Self {
+            no_color,
+            accent: if no_color { Color::Reset } else { Color::Cyan },
+        }
+    }
+
+    fn primary(&self) -> Style {
+        Style::default()
+    }
+
+    fn heading(&self) -> Style {
+        Style::default().add_modifier(Modifier::BOLD)
+    }
+
+    fn muted(&self) -> Style {
+        Style::default().add_modifier(Modifier::DIM)
+    }
+
+    fn accent(&self) -> Style {
+        if self.no_color {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(self.accent)
+        }
+    }
+
+    fn accent_bold(&self) -> Style {
+        self.accent().add_modifier(Modifier::BOLD)
+    }
+
+    fn selected(&self) -> Style {
+        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    }
+
+    fn border(&self) -> Style {
+        self.muted()
+    }
+
+    fn border_focused(&self) -> Style {
+        self.accent()
+    }
+
+    fn status_ok(&self) -> Style {
+        self.accent()
+    }
+
+    fn status_warn(&self) -> Style {
+        if self.no_color {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Yellow)
+        }
+    }
+
+    fn status_err(&self) -> Style {
+        if self.no_color {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            Style::default().fg(Color::Red)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
@@ -126,19 +189,42 @@ enum InputMode {
     HelpOverlay,
 }
 
+impl InputMode {
+    fn badge(self) -> &'static str {
+        match self {
+            InputMode::Normal => "NORMAL",
+            InputMode::CommandBar => "INPUT",
+            InputMode::ExportModal => "EXPORT",
+            InputMode::CommandPalette => "PALETTE",
+            InputMode::ConfirmDelete => "CONFIRM",
+            InputMode::HelpOverlay => "HELP",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Ok,
+    Warn,
+    Err,
+}
+
 enum WorkerMsg {
     AnalyzeDone(Result<String, String>),
     AuditDone(Result<BlastRadiusReport, String>),
     UpdateDone(Result<String, String>),
 }
 
+/// Panic-safe terminal guard: enters alt-screen, hides cursor, and restores
+/// raw mode, screen, and cursor visibility unconditionally on drop.
 struct TerminalGuard;
 
 impl TerminalGuard {
     fn enter() -> io::Result<Terminal<ratatui::backend::CrosstermBackend<Stdout>>> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
+        execute!(stdout, EnterAlternateScreen, Hide)?;
         let backend = ratatui::backend::CrosstermBackend::new(stdout);
         Terminal::new(backend)
     }
@@ -147,11 +233,12 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        let _ = execute!(io::stdout(), Show, LeaveAlternateScreen);
     }
 }
 
 struct App {
+    theme: Theme,
     tab: ActiveTab,
     input_mode: InputMode,
     sessions: Vec<SessionRecord>,
@@ -174,7 +261,7 @@ struct App {
     palette_idx: usize,
 
     status_msg: String,
-    status_tone: Color,
+    status_kind: NoticeKind,
     update_badge: Option<String>,
     busy: bool,
     tick: usize,
@@ -188,6 +275,7 @@ impl App {
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
+            theme: Theme::detect(),
             tab: ActiveTab::Home,
             input_mode: InputMode::Normal,
             sessions: Vec::new(),
@@ -205,8 +293,8 @@ impl App {
             audit: None,
             export_idx: 0,
             palette_idx: 0,
-            status_msg: String::from("Ready · Press / or Ctrl+K for commands"),
-            status_tone: FG_SECONDARY,
+            status_msg: String::from("Ready"),
+            status_kind: NoticeKind::Info,
             update_badge: None,
             busy: false,
             tick: 0,
@@ -219,9 +307,9 @@ impl App {
         app
     }
 
-    fn set_status(&mut self, msg: impl Into<String>, tone: Color) {
+    fn set_status(&mut self, msg: impl Into<String>, kind: NoticeKind) {
         self.status_msg = msg.into();
-        self.status_tone = tone;
+        self.status_kind = kind;
     }
 
     fn reload_sessions(&mut self) {
@@ -249,7 +337,7 @@ impl App {
                     self.refresh_active_summary();
                 }
             }
-            Err(e) => self.set_status(format!("DB error: {e}"), ERR_COLOR),
+            Err(e) => self.set_status(format!("DB error: {e}"), NoticeKind::Err),
         }
     }
 
@@ -267,7 +355,7 @@ impl App {
     fn active_session_name(&self) -> &str {
         self.active_session()
             .map(|s| s.repo_name.as_str())
-            .unwrap_or("No repo")
+            .unwrap_or("none")
     }
 
     fn refresh_active_summary(&mut self) {
@@ -280,7 +368,7 @@ impl App {
 
     fn run_search(&mut self, query_text: String) {
         let Some(session_id) = self.active_session_id else {
-            self.set_status("No repository indexed yet. Run /analyze .", WARN_COLOR);
+            self.set_status("No repository indexed. Run /analyze .", NoticeKind::Warn);
             return;
         };
         let q = query_text.trim().to_string();
@@ -296,15 +384,15 @@ impl App {
                 if count > 0 {
                     self.search_list_state.select(Some(0));
                     self.load_selected_slice();
-                    self.set_status(format!("{count} symbol(s) for '{q}' · 0 tokens"), OK_COLOR);
+                    self.set_status(format!("{count} symbols for '{q}' (0 tokens)"), NoticeKind::Ok);
                 } else {
                     self.search_list_state.select(None);
                     self.current_slice = None;
                     self.current_neighbors = None;
-                    self.set_status(format!("No matches for '{q}'"), WARN_COLOR);
+                    self.set_status(format!("No matches for '{q}'"), NoticeKind::Warn);
                 }
             }
-            Err(e) => self.set_status(format!("Search error: {e}"), ERR_COLOR),
+            Err(e) => self.set_status(format!("Search error: {e}"), NoticeKind::Err),
         }
     }
 
@@ -347,7 +435,7 @@ impl App {
                 "search" | "s" | "find" => {
                     if arg.is_empty() {
                         self.tab = ActiveTab::Search;
-                        self.set_status("Type a symbol query in the command bar.", FG_SECONDARY);
+                        self.set_status("Enter a symbol query with i", NoticeKind::Info);
                     } else {
                         self.run_search(arg);
                     }
@@ -365,13 +453,13 @@ impl App {
                     if self.active_session_id.is_some() {
                         self.input_mode = InputMode::ExportModal;
                     } else {
-                        self.set_status("Index a repository first with /analyze .", WARN_COLOR);
+                        self.set_status("Index a repository first with /analyze .", NoticeKind::Warn);
                     }
                 }
                 "update" => self.spawn_update_check(),
                 "help" | "?" => self.input_mode = InputMode::HelpOverlay,
                 "quit" | "exit" | "q" => self.should_quit = true,
-                other => self.set_status(format!("Unknown command '/{other}'. Try Ctrl+K."), WARN_COLOR),
+                other => self.set_status(format!("Unknown command '/{other}'"), NoticeKind::Warn),
             }
         } else if Path::new(trimmed).is_dir() || trimmed.contains("github.com/") {
             self.spawn_analyze(trimmed.to_string());
@@ -382,11 +470,11 @@ impl App {
 
     fn spawn_analyze(&mut self, target: String) {
         if self.busy {
-            self.set_status("Task already running…", WARN_COLOR);
+            self.set_status("Task already running", NoticeKind::Warn);
             return;
         }
         self.busy = true;
-        self.set_status(format!("Indexing '{target}'…"), ACCENT);
+        self.set_status(format!("Indexing {target}"), NoticeKind::Info);
         let tx = self.tx.clone();
         thread::spawn(move || {
             let res = (|| -> Result<String, String> {
@@ -415,7 +503,7 @@ impl App {
                 let (syms, edges) =
                     code_graph::index_session_graph(session_id, &summary.indexed_files)?;
                 Ok(format!(
-                    "Indexed {} (#{session_id}) · {} files · {syms} symbols · {edges} edges",
+                    "Indexed {} ({} files, {syms} symbols, {edges} edges)",
                     summary.repo_name, summary.file_count
                 ))
             })();
@@ -425,15 +513,15 @@ impl App {
 
     fn spawn_audit(&mut self) {
         let Some(session_id) = self.active_session_id else {
-            self.set_status("Select a repository first.", WARN_COLOR);
+            self.set_status("Select a repository first", NoticeKind::Warn);
             return;
         };
         if self.busy {
-            self.set_status("Task already running…", WARN_COLOR);
+            self.set_status("Task already running", NoticeKind::Warn);
             return;
         }
         self.busy = true;
-        self.set_status("Auditing git blast radius & license risk…", ACCENT);
+        self.set_status("Running offline blast-radius audit", NoticeKind::Info);
         let tx = self.tx.clone();
         thread::spawn(move || {
             let res = diff_audit::compute_blast_radius(session_id);
@@ -469,43 +557,43 @@ impl App {
                     self.busy = false;
                     match res {
                         Ok(msg) => {
-                            self.set_status(msg, OK_COLOR);
+                            self.set_status(msg, NoticeKind::Ok);
                             self.reload_sessions();
                             self.tab = ActiveTab::Summary;
                         }
-                        Err(e) => self.set_status(format!("Analyze failed: {e}"), ERR_COLOR),
+                        Err(e) => self.set_status(format!("Analyze failed: {e}"), NoticeKind::Err),
                     }
                 }
                 WorkerMsg::AuditDone(res) => {
                     self.busy = false;
                     match res {
                         Ok(report) => {
-                            let tone = if report.secret_warnings_in_diff > 0 {
-                                ERR_COLOR
+                            let kind = if report.secret_warnings_in_diff > 0 {
+                                NoticeKind::Err
                             } else {
-                                OK_COLOR
+                                NoticeKind::Ok
                             };
                             self.set_status(
                                 format!(
-                                    "Audit done · {} changed · {} impacted · {} diff secrets",
+                                    "{} changed, {} impacted, {} diff secrets",
                                     report.changed_files.len(),
                                     report.impacted_modules.len(),
                                     report.secret_warnings_in_diff
                                 ),
-                                tone,
+                                kind,
                             );
                             self.audit = Some(report);
                         }
-                        Err(e) => self.set_status(format!("Audit failed: {e}"), ERR_COLOR),
+                        Err(e) => self.set_status(format!("Audit failed: {e}"), NoticeKind::Err),
                     }
                 }
                 WorkerMsg::UpdateDone(res) => match res {
                     Ok(tag) if tag.starts_with("UPDATE:") => {
                         let ver = tag.trim_start_matches("UPDATE:");
-                        self.update_badge = Some(format!("↑ {ver}"));
+                        self.update_badge = Some(format!("update {ver}"));
                         self.set_status(
-                            format!("Release {ver} available · run `codeatlas update --install`"),
-                            OK_COLOR,
+                            format!("Release {ver} available (run: codeatlas update --install)"),
+                            NoticeKind::Ok,
                         );
                     }
                     Ok(_) => self.update_badge = None,
@@ -529,6 +617,8 @@ impl App {
             return;
         }
 
+        // Route input strictly through the active mode so printable keys in text
+        // fields never trigger global navigation shortcuts.
         match self.input_mode {
             InputMode::Normal => self.handle_normal_key(code),
             InputMode::CommandBar => self.handle_command_bar(code),
@@ -579,11 +669,11 @@ impl App {
                 if self.active_session_id.is_some() {
                     self.input_mode = InputMode::ExportModal;
                 } else {
-                    self.set_status("No active repository to export.", WARN_COLOR);
+                    self.set_status("No active repository to export", NoticeKind::Warn);
                 }
             }
             KeyCode::Char('u') => {
-                self.set_status("Checking GitHub Releases…", ACCENT);
+                self.set_status("Checking GitHub Releases", NoticeKind::Info);
                 self.spawn_update_check();
             }
             KeyCode::Char('r') => {
@@ -591,7 +681,7 @@ impl App {
                     self.spawn_audit();
                 } else {
                     self.reload_sessions();
-                    self.set_status("Refreshed local SQLite index", OK_COLOR);
+                    self.set_status("Refreshed local index", NoticeKind::Ok);
                 }
             }
             KeyCode::Char('n') if self.tab == ActiveTab::Search => {
@@ -611,10 +701,7 @@ impl App {
                     self.current_neighbors = None;
                     self.refresh_active_summary();
                     self.tab = ActiveTab::Search;
-                    self.set_status(
-                        format!("Opened {} (#{}) · press 'i' to search", s.repo_name, s.id),
-                        OK_COLOR,
-                    );
+                    self.set_status(format!("Opened {}", s.repo_name), NoticeKind::Ok);
                 }
             }
             KeyCode::Enter if self.tab == ActiveTab::Home => {
@@ -705,10 +792,10 @@ impl App {
                         export::export_session(&s, format)
                     }) {
                         Ok(res) => self.set_status(
-                            format!("Exported {} → {}", res.format, res.path),
-                            OK_COLOR,
+                            format!("Exported {} -> {}", res.format, res.path),
+                            NoticeKind::Ok,
                         ),
-                        Err(e) => self.set_status(format!("Export failed: {e}"), ERR_COLOR),
+                        Err(e) => self.set_status(format!("Export failed: {e}"), NoticeKind::Err),
                     }
                 }
             }
@@ -722,59 +809,71 @@ impl App {
                 if let Some(s) = self.selected_session().cloned() {
                     match database::delete_session(s.id) {
                         Ok(()) => {
-                            self.set_status(format!("Deleted {}", s.repo_name), OK_COLOR);
+                            self.set_status(format!("Deleted {}", s.repo_name), NoticeKind::Ok);
                             self.reload_sessions();
                         }
-                        Err(e) => self.set_status(format!("Delete failed: {e}"), ERR_COLOR),
+                        Err(e) => self.set_status(format!("Delete failed: {e}"), NoticeKind::Err),
                     }
                 }
                 self.input_mode = InputMode::Normal;
             }
             _ => {
                 self.input_mode = InputMode::Normal;
-                self.set_status("Delete canceled", FG_SECONDARY);
+                self.set_status("Delete canceled", NoticeKind::Info);
             }
         }
     }
 }
 
-fn fill_bg(f: &mut Frame, area: Rect, color: Color) {
-    f.render_widget(Block::default().style(Style::default().bg(color)), area);
+fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else if max_chars <= 1 {
+        "…".to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars - 1).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn draw(f: &mut Frame, app: &mut App) {
     let root = f.area();
-    fill_bg(f, root, BG_CANVAS);
+    if root.width < 40 || root.height < 12 {
+        let msg = Paragraph::new("Terminal too small (min 40x12). Resize to continue.")
+            .alignment(Alignment::Center);
+        f.render_widget(msg, root);
+        return;
+    }
 
     let shell = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // sleek top bar
-            Constraint::Length(1), // hairline divider
-            Constraint::Min(8),    // sidebar + open canvas
-            Constraint::Length(3), // floating command bar
-            Constraint::Length(1), // minimal footer
+            Constraint::Length(1), // header
+            Constraint::Length(1), // hairline
+            Constraint::Min(6),    // workspace
+            Constraint::Length(3), // command bar
+            Constraint::Length(1), // status line
         ])
         .split(root);
 
-    draw_topbar(f, app, shell[0]);
-    draw_hairline(f, shell[1]);
+    draw_header(f, app, shell[0]);
+    draw_hairline(f, &app.theme, shell[1]);
 
-    // Responsive sidebar: collapse gracefully on narrow terminals
-    if root.width >= 96 {
-        let body = Layout::default()
+    if root.width >= 90 {
+        let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Length(1), Constraint::Min(40)])
+            .constraints([Constraint::Length(22), Constraint::Length(1), Constraint::Min(40)])
             .split(shell[2]);
-        draw_sidebar(f, app, body[0]);
-        draw_vertical_divider(f, body[1]);
-        draw_main(f, app, body[2]);
+        draw_sidebar(f, app, cols[0]);
+        draw_vdivider(f, &app.theme, cols[1]);
+        draw_workspace(f, app, cols[2]);
     } else {
-        draw_main(f, app, shell[2]);
+        draw_workspace(f, app, shell[2]);
     }
 
     draw_command_bar(f, app, shell[3]);
-    draw_footer(f, app, shell[4]);
+    draw_status_bar(f, app, shell[4]);
 
     match app.input_mode {
         InputMode::CommandPalette => draw_command_palette(f, app),
@@ -783,210 +882,172 @@ fn draw(f: &mut Frame, app: &mut App) {
             if let Some(s) = app.selected_session() {
                 draw_confirm_popup(
                     f,
+                    &app.theme,
                     &format!("Delete '{}' (#{})? [y/N]", s.repo_name, s.id),
                 );
             }
         }
-        InputMode::HelpOverlay => draw_help_overlay(f),
+        InputMode::HelpOverlay => draw_help_overlay(f, &app.theme),
         _ => {}
     }
 }
 
-fn draw_hairline(f: &mut Frame, area: Rect) {
-    let line = "─".repeat(area.width as usize);
+fn draw_hairline(f: &mut Frame, theme: &Theme, area: Rect) {
     f.render_widget(
-        Paragraph::new(line).style(Style::default().fg(BORDER_SUBTLE).bg(BG_CANVAS)),
+        Paragraph::new("─".repeat(area.width as usize)).style(theme.muted()),
         area,
     );
 }
 
-fn draw_vertical_divider(f: &mut Frame, area: Rect) {
-    let rows: Vec<Line> = (0..area.height)
-        .map(|_| Line::styled("│", Style::default().fg(BORDER_SUBTLE)))
+fn draw_vdivider(f: &mut Frame, theme: &Theme, area: Rect) {
+    let lines: Vec<Line> = (0..area.height)
+        .map(|_| Line::styled("│", theme.muted()))
         .collect();
-    f.render_widget(Paragraph::new(rows).style(Style::default().bg(BG_CANVAS)), area);
+    f.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_topbar(f: &mut Frame, app: &App, area: Rect) {
-    let spinner = SPINNER[app.tick % SPINNER.len()];
-    let status_pill = if app.busy {
-        Span::styled(format!(" {spinner} working "), Style::default().fg(WARN_COLOR).add_modifier(Modifier::BOLD))
+fn draw_header(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
+    let right_text = if app.busy {
+        Span::styled(
+            format!("[{}] working ", SPINNER[app.tick % SPINNER.len()]),
+            t.status_warn(),
+        )
     } else if let Some(ref up) = app.update_badge {
-        Span::styled(format!(" {up} "), Style::default().fg(OK_COLOR).add_modifier(Modifier::BOLD))
+        Span::styled(format!("[{up}] "), t.status_ok())
     } else {
-        Span::styled(" ● ready ", Style::default().fg(OK_COLOR))
+        Span::styled("ready ", t.muted())
     };
 
     let left = Line::from(vec![
-        Span::styled(" ◆ CodeAtlas", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" v{}", env!("CARGO_PKG_VERSION")), Style::default().fg(FG_MUTED)),
-        Span::styled("   ›  ", Style::default().fg(FG_MUTED)),
-        Span::styled(app.tab.label(), Style::default().fg(FG_PRIMARY).add_modifier(Modifier::BOLD)),
-        Span::styled("   ›  ", Style::default().fg(FG_MUTED)),
-        Span::styled(app.active_session_name(), Style::default().fg(FG_SECONDARY)),
+        Span::styled(" CodeAtlas", t.heading()),
+        Span::styled(format!(" v{}", env!("CARGO_PKG_VERSION")), t.muted()),
+        Span::styled("  /  ", t.muted()),
+        Span::styled(app.tab.label(), t.accent_bold()),
+        Span::styled("  /  ", t.muted()),
+        Span::styled(truncate(app.active_session_name(), 28), t.primary()),
     ]);
 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(30), Constraint::Length(18)])
+        .constraints([Constraint::Min(24), Constraint::Length(18)])
         .split(area);
-    f.render_widget(Paragraph::new(left).style(Style::default().bg(BG_SIDEBAR)), cols[0]);
+    f.render_widget(Paragraph::new(left), cols[0]);
     f.render_widget(
-        Paragraph::new(Line::from(status_pill))
-            .alignment(Alignment::Right)
-            .style(Style::default().bg(BG_SIDEBAR)),
+        Paragraph::new(Line::from(right_text)).alignment(Alignment::Right),
         cols[1],
     );
 }
 
 fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
-    fill_bg(f, area, BG_SIDEBAR);
+    let t = &app.theme;
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(""));
-    lines.push(Line::styled(
-        "  WORKSPACE",
-        Style::default().fg(FG_MUTED).add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::styled("  VIEWS", t.muted()));
     lines.push(Line::from(""));
 
     for tab in ActiveTab::ALL {
         let active = tab == app.tab;
-        let bar = if active {
-            Span::styled("▎ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        let marker = if active {
+            Span::styled("▸ ", t.accent_bold())
         } else {
             Span::raw("  ")
         };
-        let label_style = if active {
-            Style::default()
-                .fg(FG_PRIMARY)
-                .bg(BG_HIGHLIGHT)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(FG_SECONDARY)
-        };
+        let label = format!("{}  {}", tab.key_hint(), tab.label());
         lines.push(Line::from(vec![
-            bar,
-            Span::styled(format!("{} ", tab.key_hint()), Style::default().fg(FG_MUTED)),
-            Span::styled(format!("{:<16}", tab.label()), label_style),
+            marker,
+            Span::styled(label, if active { t.heading() } else { t.muted() }),
         ]));
     }
 
     lines.push(Line::from(""));
-    lines.push(Line::styled(
-        format!("  REPOS ({})", app.sessions.len()),
-        Style::default().fg(FG_MUTED).add_modifier(Modifier::BOLD),
-    ));
+    lines.push(Line::styled(format!("  REPOS ({})", app.sessions.len()), t.muted()));
     lines.push(Line::from(""));
 
     if app.sessions.is_empty() {
-        lines.push(Line::styled("  none indexed", Style::default().fg(FG_MUTED)));
+        lines.push(Line::styled("  (empty)", t.muted()));
     } else {
         for s in app.sessions.iter().take(12) {
-            let is_active = Some(s.id) == app.active_session_id;
-            let dot = if is_active {
-                Span::styled("● ", Style::default().fg(ACCENT))
-            } else {
-                Span::styled("○ ", Style::default().fg(FG_MUTED))
-            };
-            let name = if s.repo_name.len() > 17 {
-                format!("{}…", &s.repo_name[..16])
-            } else {
-                s.repo_name.clone()
-            };
-            let name_style = if is_active {
-                Style::default().fg(FG_PRIMARY).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(FG_SECONDARY)
-            };
-            lines.push(Line::from(vec![Span::raw("  "), dot, Span::styled(name, name_style)]));
+            let active = Some(s.id) == app.active_session_id;
+            let dot = if active { "● " } else { "○ " };
+            let name = truncate(&s.repo_name, 16);
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(dot, if active { t.accent() } else { t.muted() }),
+                Span::styled(name, if active { t.heading() } else { t.primary() }),
+            ]));
         }
     }
 
-    f.render_widget(Paragraph::new(lines).style(Style::default().bg(BG_SIDEBAR)), area);
+    f.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
-    let inner = Layout::default()
+fn draw_workspace(f: &mut Frame, app: &mut App, area: Rect) {
+    let padded = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(2), Constraint::Min(10), Constraint::Length(2)])
         .split(area)[1];
 
     match app.tab {
-        ActiveTab::Home => draw_home(f, app, inner),
-        ActiveTab::Repos => draw_repos(f, app, inner),
-        ActiveTab::Search => draw_search(f, app, inner),
-        ActiveTab::Summary => draw_summary(f, app, inner),
-        ActiveTab::Audit => draw_audit(f, app, inner),
+        ActiveTab::Home => draw_home(f, app, padded),
+        ActiveTab::Repos => draw_repos(f, app, padded),
+        ActiveTab::Search => draw_search(f, app, padded),
+        ActiveTab::Summary => draw_summary(f, app, padded),
+        ActiveTab::Audit => draw_audit(f, app, padded),
     }
 }
 
 fn draw_home(f: &mut Frame, app: &App, area: Rect) {
-    let vertical = Layout::default()
+    let t = &app.theme;
+    let vert = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(12),
-            Constraint::Min(1),
-        ])
+        .constraints([Constraint::Min(1), Constraint::Length(10), Constraint::Min(1)])
         .split(area);
 
-    let repo_count = app.sessions.len();
-    let db_kb = app.health.as_ref().map(|h| h.db_size_kb).unwrap_or(0.0);
+    let db_info = app
+        .health
+        .as_ref()
+        .map(|h| format!("{} repos · {:.1} KB SQLite · {:.1} GB free", h.session_count, h.db_size_kb, h.disk_free_gb))
+        .unwrap_or_else(|| "SQLite ready".into());
 
     let lines = vec![
-        Line::styled(
-            "◆  C O D E A T L A S",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ),
-        Line::styled(
-            "Local-first code graph · 0-token structural search · zero telemetry",
-            Style::default().fg(FG_SECONDARY),
-        ),
+        Line::styled("CodeAtlas", t.heading()),
+        Line::styled("Local code graph, secret redaction, and 0-token symbol search", t.muted()),
         Line::from(""),
-        Line::styled(
-            format!("{repo_count} indexed repo(s)  ·  SQLite {db_kb:.1} KB  ·  active: {}", app.active_session_name()),
-            Style::default().fg(FG_MUTED),
-        ),
+        Line::styled(db_info, t.muted()),
         Line::from(""),
         Line::from(vec![
-            Span::styled("  /analyze .  ", Style::default().fg(BG_CANVAS).bg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::raw("  "),
-            Span::styled("  /search  ", Style::default().fg(FG_PRIMARY).bg(BG_ELEVATED)),
-            Span::raw("  "),
-            Span::styled("  /audit  ", Style::default().fg(FG_PRIMARY).bg(BG_ELEVATED)),
-            Span::raw("  "),
-            Span::styled("  /export  ", Style::default().fg(FG_PRIMARY).bg(BG_ELEVATED)),
+            Span::styled("/analyze .", t.accent_bold()),
+            Span::styled("  index folder    ", t.muted()),
+            Span::styled("/search", t.accent_bold()),
+            Span::styled("  find symbols", t.muted()),
+        ]),
+        Line::from(vec![
+            Span::styled("/audit", t.accent_bold()),
+            Span::styled("      blast radius    ", t.muted()),
+            Span::styled("/export", t.accent_bold()),
+            Span::styled("  agent specs", t.muted()),
         ]),
         Line::from(""),
-        Line::styled(
-            "Press i to type a symbol query or path, / for slash commands, or Ctrl+K to open the palette.",
-            Style::default().fg(FG_MUTED),
-        ),
+        Line::styled("Press i to type, / for commands, or Ctrl+K for palette.", t.muted()),
     ];
 
-    f.render_widget(
-        Paragraph::new(lines)
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: false }),
-        vertical[1],
-    );
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), vert[1]);
 }
 
 fn draw_repos(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = &app.theme;
     let layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(6)])
+        .constraints([Constraint::Length(3), Constraint::Min(4)])
         .split(area);
 
     f.render_widget(
         Paragraph::new(vec![
             Line::from(""),
             Line::from(vec![
-                Span::styled("Indexed Repositories", Style::default().fg(FG_PRIMARY).add_modifier(Modifier::BOLD)),
-                Span::styled(
-                    "   Enter open · a analyze · d delete · e export",
-                    Style::default().fg(FG_MUTED),
-                ),
+                Span::styled("Indexed Repositories", t.heading()),
+                Span::styled("   Enter open · a analyze · d delete · e export", t.muted()),
             ]),
         ]),
         layout[0],
@@ -994,33 +1055,41 @@ fn draw_repos(f: &mut Frame, app: &mut App, area: Rect) {
 
     if app.sessions.is_empty() {
         f.render_widget(
-            Paragraph::new("No repositories indexed yet.\n\nPress 'a' or run /analyze . to index your first repository.")
-                .style(Style::default().fg(FG_SECONDARY)),
+            Paragraph::new("No repositories indexed yet.\n\nPress 'a' or run /analyze . to index this folder.")
+                .style(t.muted()),
             layout[1],
         );
         return;
     }
 
-    let header = Row::new(vec!["ID", "Repository", "Language", "Files", "Secrets", "License"])
-        .style(Style::default().fg(FG_MUTED).add_modifier(Modifier::BOLD))
-        .bottom_margin(1);
+    let header = Row::new(vec![
+        Cell::from("ID"),
+        Cell::from("REPOSITORY"),
+        Cell::from("LANGUAGE"),
+        Cell::from(Line::from("FILES").alignment(Alignment::Right)),
+        Cell::from(Line::from("SECRETS").alignment(Alignment::Right)),
+        Cell::from("LICENSE"),
+    ])
+    .style(t.muted())
+    .bottom_margin(1);
 
     let rows: Vec<Row> = app
         .sessions
         .iter()
         .map(|s| {
             let sec_style = if s.secret_warnings > 0 {
-                Style::default().fg(WARN_COLOR)
+                t.status_warn()
             } else {
-                Style::default().fg(OK_COLOR)
+                t.muted()
             };
             Row::new(vec![
-                Cell::from(format!("#{}", s.id)).style(Style::default().fg(FG_MUTED)),
-                Cell::from(s.repo_name.clone()).style(Style::default().fg(FG_PRIMARY)),
-                Cell::from(s.language.clone()).style(Style::default().fg(ACCENT_SOFT)),
-                Cell::from(s.file_count.to_string()).style(Style::default().fg(FG_SECONDARY)),
-                Cell::from(s.secret_warnings.to_string()).style(sec_style),
-                Cell::from(s.source_license.clone()).style(Style::default().fg(FG_SECONDARY)),
+                Cell::from(format!("#{}", s.id)).style(t.muted()),
+                Cell::from(truncate(&s.repo_name, 34)),
+                Cell::from(truncate(&s.language, 12)).style(t.muted()),
+                Cell::from(Line::from(s.file_count.to_string()).alignment(Alignment::Right)),
+                Cell::from(Line::from(s.secret_warnings.to_string()).alignment(Alignment::Right))
+                    .style(sec_style),
+                Cell::from(truncate(&s.source_license, 18)).style(t.muted()),
             ])
         })
         .collect();
@@ -1031,39 +1100,42 @@ fn draw_repos(f: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(6),
             Constraint::Percentage(38),
             Constraint::Length(14),
-            Constraint::Length(8),
+            Constraint::Length(7),
             Constraint::Length(9),
             Constraint::Percentage(22),
         ],
     )
     .header(header)
-    .row_highlight_style(
-        Style::default()
-            .bg(BG_HIGHLIGHT)
-            .fg(FG_PRIMARY)
-            .add_modifier(Modifier::BOLD),
-    )
-    .highlight_symbol("▎ ");
+    .row_highlight_style(t.selected())
+    .highlight_symbol("▸ ");
 
     f.render_stateful_widget(table, layout[1], &mut app.repo_table_state);
 }
 
 fn draw_search(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = &app.theme;
     let vert = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(6)])
+        .constraints([Constraint::Length(2), Constraint::Min(5)])
         .split(area);
 
-    let q_display = if app.search_query.is_empty() {
-        "no active query — press 'i' to search symbols".to_string()
+    let subtitle = if app.search_query.is_empty() {
+        "press i to search symbols".to_string()
     } else {
-        format!("query: \"{}\"  ({} hits · n: toggle neighbors)", app.search_query, app.search_hits.len())
+        format!(
+            "\"{}\" ({} hits · n: toggle imports)",
+            app.search_query,
+            app.search_hits.len()
+        )
     };
     f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("Explorer  ", Style::default().fg(FG_PRIMARY).add_modifier(Modifier::BOLD)),
-            Span::styled(q_display, Style::default().fg(FG_MUTED)),
-        ])),
+        Paragraph::new(vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::styled("Explorer  ", t.heading()),
+                Span::styled(subtitle, t.muted()),
+            ]),
+        ]),
         vert[0],
     );
 
@@ -1072,107 +1144,79 @@ fn draw_search(f: &mut Frame, app: &mut App, area: Rect) {
         .constraints([Constraint::Percentage(38), Constraint::Length(1), Constraint::Percentage(62)])
         .split(vert[1]);
 
-    let items: Vec<ListItem> = app
-        .search_hits
-        .iter()
-        .map(|sym| {
-            let kind_color = match sym.kind.as_str() {
-                "fn" | "function" | "method" => ACCENT,
-                "struct" | "class" | "interface" => OK_COLOR,
-                _ => WARN_COLOR,
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("{:<7}", sym.kind), Style::default().fg(kind_color)),
-                Span::styled(sym.name.clone(), Style::default().fg(FG_PRIMARY).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("  {}:{}", sym.file_path, sym.line), Style::default().fg(FG_MUTED)),
-            ]))
-        })
-        .collect();
+    if app.search_hits.is_empty() {
+        f.render_widget(
+            Paragraph::new("No symbols loaded.\n\nPress i and enter a symbol name.")
+                .style(t.muted()),
+            split[0],
+        );
+    } else {
+        let max_name = split[0].width.saturating_sub(14) as usize;
+        let items: Vec<ListItem> = app
+            .search_hits
+            .iter()
+            .map(|sym| {
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{:<8}", truncate(&sym.kind, 7)), t.muted()),
+                    Span::styled(truncate(&sym.name, max_name), t.primary()),
+                ]))
+            })
+            .collect();
+        let list = List::new(items)
+            .highlight_style(t.selected())
+            .highlight_symbol("▸ ");
+        f.render_stateful_widget(list, split[0], &mut app.search_list_state);
+    }
 
-    let list = List::new(items)
-        .highlight_style(Style::default().bg(BG_HIGHLIGHT).fg(FG_PRIMARY))
-        .highlight_symbol("▎ ");
-    f.render_stateful_widget(list, split[0], &mut app.search_list_state);
-    draw_vertical_divider(f, split[1]);
+    draw_vdivider(f, t, split[1]);
 
     if app.show_neighbors {
-        let mut lines = vec![Line::styled(
-            "IMPORT NEIGHBORS  (n: back to code slice)",
-            Style::default().fg(FG_MUTED).add_modifier(Modifier::BOLD),
-        ), Line::from("")];
+        let mut lines = vec![
+            Line::styled("Import Neighbors (n: code slice)", t.heading()),
+            Line::from(""),
+        ];
         if let Some((ref outgoing, ref incoming)) = app.current_neighbors {
-            lines.push(Line::styled(
-                format!("Outgoing ({})", outgoing.len()),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ));
+            lines.push(Line::styled(format!("Outgoing ({})", outgoing.len()), t.muted()));
             for e in outgoing {
-                lines.push(Line::styled(format!("  → {}", e.to_module), Style::default().fg(FG_PRIMARY)));
+                lines.push(Line::from(format!("  -> {}", e.to_module)));
             }
             lines.push(Line::from(""));
-            lines.push(Line::styled(
-                format!("Incoming ({})", incoming.len()),
-                Style::default().fg(OK_COLOR).add_modifier(Modifier::BOLD),
-            ));
+            lines.push(Line::styled(format!("Incoming ({})", incoming.len()), t.muted()));
             for e in incoming {
-                lines.push(Line::styled(format!("  ← {}", e.from_file), Style::default().fg(FG_PRIMARY)));
+                lines.push(Line::from(format!("  <- {}", e.from_file)));
             }
         } else {
-            lines.push(Line::styled("Select a symbol to inspect imports.", Style::default().fg(FG_MUTED)));
+            lines.push(Line::styled("Select a symbol to view import edges.", t.muted()));
         }
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), split[2]);
     } else {
         let mut lines = Vec::new();
         if let Some(ref slice) = app.current_slice {
             lines.push(Line::from(vec![
-                Span::styled(format!(" {} ", slice.file_path), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {}", slice.file_path), t.heading()),
                 Span::styled(
-                    format!("lines {}-{} of {}", slice.start_line, slice.end_line, slice.total_lines),
-                    Style::default().fg(FG_MUTED),
+                    format!("  lines {}-{} of {}", slice.start_line, slice.end_line, slice.total_lines),
+                    t.muted(),
                 ),
             ]));
-            lines.push(Line::styled("─".repeat(split[2].width.saturating_sub(1) as usize), Style::default().fg(BORDER_SUBTLE)));
+            lines.push(Line::styled("─".repeat(split[2].width.saturating_sub(1) as usize), t.muted()));
             for ln in &slice.lines {
-                let is_hl = ln.line_number == slice.highlight_line;
-                let line_style = if is_hl {
-                    Style::default().bg(BG_HIGHLIGHT).fg(FG_PRIMARY)
-                } else {
-                    Style::default().fg(FG_SECONDARY)
-                };
-                let gutter_style = if is_hl {
-                    Style::default().bg(BG_HIGHLIGHT).fg(ACCENT).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(FG_MUTED)
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(format!(" {:>4} │ ", ln.line_number), gutter_style),
-                    Span::styled(ln.text.clone(), line_style),
-                ]));
+                let hl = ln.line_number == slice.highlight_line;
+                let style = if hl { t.selected() } else { t.primary() };
+                lines.push(Line::styled(format!(" {:>4} | {}", ln.line_number, ln.text), style));
             }
         } else {
-            lines.push(Line::styled(
-                "Secret-redacted code slice preview will appear here.",
-                Style::default().fg(FG_MUTED),
-            ));
+            lines.push(Line::styled("Redacted code preview appears here.", t.muted()));
         }
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), split[2]);
     }
 }
 
-fn draw_kpi_card(f: &mut Frame, area: Rect, label: &str, value: String, color: Color) {
-    let block = Block::default().style(Style::default().bg(BG_ELEVATED));
-    f.render_widget(block, area);
-    let content = vec![
-        Line::from(""),
-        Line::styled(format!("  {label}"), Style::default().fg(FG_MUTED).add_modifier(Modifier::BOLD)),
-        Line::styled(format!("  {value}"), Style::default().fg(color).add_modifier(Modifier::BOLD)),
-    ];
-    f.render_widget(Paragraph::new(content), area);
-}
-
 fn draw_summary(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
     let Some(ref sum) = app.summary else {
         f.render_widget(
-            Paragraph::new("No active repository. Run /analyze . first.").style(Style::default().fg(FG_MUTED)),
+            Paragraph::new("No active repository. Run /analyze . first.").style(t.muted()),
             area,
         );
         return;
@@ -1180,110 +1224,98 @@ fn draw_summary(f: &mut Frame, app: &App, area: Rect) {
 
     let vert = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(4), Constraint::Length(1), Constraint::Min(6)])
+        .constraints([Constraint::Length(4), Constraint::Length(1), Constraint::Min(4)])
         .split(area);
 
-    let kpis = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(25),
-            Constraint::Length(2),
-            Constraint::Percentage(25),
-            Constraint::Length(2),
-            Constraint::Percentage(25),
-            Constraint::Length(2),
-            Constraint::Percentage(25),
-        ])
-        .split(vert[1]);
-
     let secrets = app.active_session().map(|s| s.secret_warnings).unwrap_or(0);
-    draw_kpi_card(f, kpis[0], "FILES", sum.file_count.to_string(), ACCENT);
-    draw_kpi_card(f, kpis[2], "SYMBOLS", sum.symbol_count.to_string(), OK_COLOR);
-    draw_kpi_card(f, kpis[4], "EDGES", sum.edge_count.to_string(), ACCENT_SOFT);
-    draw_kpi_card(
-        f,
-        kpis[6],
-        "SECRETS",
-        secrets.to_string(),
-        if secrets > 0 { WARN_COLOR } else { OK_COLOR },
-    );
+    let metrics = vec![
+        Line::from(""),
+        Line::styled(format!("Graph Summary — {}", app.active_session_name()), t.heading()),
+        Line::from(vec![
+            Span::styled("Files ", t.muted()),
+            Span::styled(format!("{:<8}", sum.file_count), t.heading()),
+            Span::styled("Symbols ", t.muted()),
+            Span::styled(format!("{:<8}", sum.symbol_count), t.heading()),
+            Span::styled("Edges ", t.muted()),
+            Span::styled(format!("{:<8}", sum.edge_count), t.heading()),
+            Span::styled("Secrets ", t.muted()),
+            Span::styled(secrets.to_string(), if secrets > 0 { t.status_warn() } else { t.heading() }),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(metrics), vert[0]);
+    draw_hairline(f, t, vert[1]);
 
     let rows: Vec<Row> = sum
         .top_symbols
         .iter()
         .map(|sym| {
             Row::new(vec![
-                Cell::from(sym.kind.clone()).style(Style::default().fg(ACCENT)),
-                Cell::from(sym.name.clone()).style(Style::default().fg(FG_PRIMARY)),
-                Cell::from(format!("{}:{}", sym.file_path, sym.line)).style(Style::default().fg(FG_MUTED)),
+                Cell::from(sym.kind.clone()).style(t.muted()),
+                Cell::from(sym.name.clone()),
+                Cell::from(format!("{}:{}", sym.file_path, sym.line)).style(t.muted()),
             ])
         })
         .collect();
     let table = Table::new(
         rows,
-        [Constraint::Length(12), Constraint::Percentage(38), Constraint::Percentage(50)],
+        [Constraint::Length(12), Constraint::Percentage(36), Constraint::Percentage(52)],
     )
-    .header(Row::new(vec!["Kind", "Symbol", "Location"]).style(Style::default().fg(FG_MUTED)));
-    f.render_widget(table, vert[3]);
+    .header(Row::new(vec!["KIND", "SYMBOL", "LOCATION"]).style(t.muted()));
+    f.render_widget(table, vert[2]);
 }
 
 fn draw_audit(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
     let Some(ref rep) = app.audit else {
         let text = if app.busy {
-            "Computing offline git blast-radius & SPDX license risk…"
+            "Computing offline blast-radius & SPDX license risk..."
         } else {
-            "No audit report yet. Press 'r' or run /audit."
+            "No audit report yet. Press r or run /audit."
         };
-        f.render_widget(Paragraph::new(text).style(Style::default().fg(FG_SECONDARY)), area);
+        f.render_widget(Paragraph::new(text).style(t.muted()), area);
         return;
     };
 
     let vert = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(6), Constraint::Min(6)])
+        .constraints([Constraint::Length(5), Constraint::Min(4)])
         .split(area);
 
-    let risk_color = match rep.license_risk.to_lowercase().as_str() {
-        "high" => ERR_COLOR,
-        "medium" => WARN_COLOR,
-        _ => OK_COLOR,
+    let (risk_label, risk_style) = match rep.license_risk.to_lowercase().as_str() {
+        "high" => ("[HIGH]", t.status_err()),
+        "medium" => ("[MEDIUM]", t.status_warn()),
+        _ => ("[LOW]", t.status_ok()),
     };
     let head = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled(format!("{} ", rep.repo_name), Style::default().fg(FG_PRIMARY).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("via {}  ", rep.diff_source), Style::default().fg(FG_MUTED)),
-            Span::styled(
-                format!(" {} {} ", rep.license_spdx, rep.license_risk.to_uppercase()),
-                Style::default().fg(BG_CANVAS).bg(risk_color).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("{} ", rep.repo_name), t.heading()),
+            Span::styled(format!("({}) ", rep.diff_source), t.muted()),
+            Span::styled(format!("{} {risk_label}", rep.license_spdx), risk_style),
         ]),
-        Line::styled(rep.license_note.clone(), Style::default().fg(FG_SECONDARY)),
+        Line::styled(rep.license_note.clone(), t.muted()),
         Line::styled(
             format!(
-                "{} changed files  ·  {} impacted modules  ·  {} diff secret warnings",
+                "{} changed · {} impacted · {} diff secrets",
                 rep.changed_files.len(),
                 rep.impacted_modules.len(),
                 rep.secret_warnings_in_diff
             ),
-            Style::default().fg(FG_MUTED),
+            t.muted(),
         ),
     ];
     f.render_widget(Paragraph::new(head), vert[0]);
 
     let items: Vec<ListItem> = if rep.impacted_modules.is_empty() {
-        vec![ListItem::new(Line::styled(
-            "● No downstream impacted modules detected.",
-            Style::default().fg(OK_COLOR),
-        ))]
+        vec![ListItem::new(Line::styled("[OK] No downstream impacted modules.", t.status_ok()))]
     } else {
         rep.impacted_modules
             .iter()
             .map(|m| {
                 ListItem::new(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(WARN_COLOR)),
-                    Span::styled(m.file.clone(), Style::default().fg(FG_PRIMARY)),
-                    Span::styled(format!("  — {}", m.reason), Style::default().fg(FG_MUTED)),
+                    Span::styled("  - ", t.muted()),
+                    Span::styled(m.file.clone(), t.primary()),
+                    Span::styled(format!("  {}", m.reason), t.muted()),
                 ]))
             })
             .collect()
@@ -1292,53 +1324,51 @@ fn draw_audit(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_command_bar(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
     let focused = app.input_mode == InputMode::CommandBar;
-    let border_color = if focused { ACCENT } else { BORDER_SUBTLE };
     let text = if focused {
         Line::from(vec![
-            Span::styled(" ❯ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled(app.command_input.clone(), Style::default().fg(FG_PRIMARY)),
-            Span::styled("█", Style::default().fg(ACCENT)),
+            Span::styled(" > ", t.accent_bold()),
+            Span::raw(app.command_input.clone()),
+            Span::styled("_", t.accent_bold()),
         ])
     } else {
-        Line::from(vec![
-            Span::styled(" ❯ ", Style::default().fg(FG_MUTED)),
-            Span::styled(
-                "Search symbols, paste path/URL, or press / for commands…",
-                Style::default().fg(FG_MUTED),
-            ),
-        ])
+        Line::styled(" > Search symbols, paste path/URL, or press / for commands", t.muted())
     };
     let bar = Paragraph::new(text).block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
-            .style(Style::default().bg(BG_ELEVATED)),
+            .border_style(if focused { t.border_focused() } else { t.border() }),
     );
     f.render_widget(bar, area);
 }
 
-fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
+fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
+    let (prefix, style) = match app.status_kind {
+        NoticeKind::Ok => ("[OK] ", t.status_ok()),
+        NoticeKind::Warn => ("[WARN] ", t.status_warn()),
+        NoticeKind::Err => ("[ERR] ", t.status_err()),
+        NoticeKind::Info => ("", t.muted()),
+    };
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(30), Constraint::Length(38)])
+        .constraints([Constraint::Min(28), Constraint::Length(36)])
         .split(area);
 
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(app.status_msg.clone(), Style::default().fg(app.status_tone)),
-        ]))
-        .style(Style::default().bg(BG_SIDEBAR)),
-        cols[0],
-    );
+    let left = Line::from(vec![
+        Span::styled(format!(" {} ", app.input_mode.badge()), t.heading()),
+        Span::styled(" | ", t.muted()),
+        Span::styled(format!("{prefix}{}", app.status_msg), style),
+    ]);
+    f.render_widget(Paragraph::new(left), cols[0]);
     f.render_widget(
         Paragraph::new(Line::styled(
-            "Tab switch · Ctrl+K palette · ? help · q quit ",
-            Style::default().fg(FG_MUTED),
+            "Tab view · Ctrl+K menu · ? help · q quit ",
+            t.muted(),
         ))
-        .alignment(Alignment::Right)
-        .style(Style::default().bg(BG_SIDEBAR)),
+        .alignment(Alignment::Right),
         cols[1],
     );
 }
@@ -1351,17 +1381,17 @@ fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
 }
 
 fn draw_command_palette(f: &mut Frame, app: &App) {
+    let t = &app.theme;
     let popup = centered_rect(58, (SLASH_COMMANDS.len() as u16) + 2, f.area());
     f.render_widget(Clear, popup);
     let items: Vec<ListItem> = SLASH_COMMANDS
         .iter()
         .enumerate()
         .map(|(i, (cmd, desc))| {
-            let selected = i == app.palette_idx;
-            let style = if selected {
-                Style::default().bg(BG_HIGHLIGHT).fg(FG_PRIMARY).add_modifier(Modifier::BOLD)
+            let style = if i == app.palette_idx {
+                t.selected()
             } else {
-                Style::default().bg(BG_ELEVATED).fg(FG_SECONDARY)
+                t.primary()
             };
             ListItem::new(Line::styled(format!("  {cmd:<22} {desc}"), style))
         })
@@ -1369,24 +1399,24 @@ fn draw_command_palette(f: &mut Frame, app: &App) {
     let list = List::new(items).block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(ACCENT))
-            .style(Style::default().bg(BG_ELEVATED))
-            .title(" Command Palette (Enter run · Esc close) "),
+            .border_style(t.border_focused())
+            .title(" Commands (Enter run · Esc close) "),
     );
     f.render_widget(list, popup);
 }
 
 fn draw_export_modal(f: &mut Frame, app: &App) {
-    let popup = centered_rect(60, 9, f.area());
+    let t = &app.theme;
+    let popup = centered_rect(60, 7, f.area());
     f.render_widget(Clear, popup);
     let items: Vec<ListItem> = EXPORT_FORMATS
         .iter()
         .enumerate()
         .map(|(i, (code, desc))| {
             let style = if i == app.export_idx {
-                Style::default().bg(ACCENT).fg(BG_CANVAS).add_modifier(Modifier::BOLD)
+                t.selected()
             } else {
-                Style::default().bg(BG_ELEVATED).fg(FG_SECONDARY)
+                t.primary()
             };
             ListItem::new(Line::styled(format!("  {code:<12} {desc}"), style))
         })
@@ -1394,53 +1424,51 @@ fn draw_export_modal(f: &mut Frame, app: &App) {
     let list = List::new(items).block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(ACCENT))
-            .style(Style::default().bg(BG_ELEVATED))
-            .title(" Export with Local Redaction Certificate "),
+            .border_style(t.border_focused())
+            .title(" Export (Enter export · Esc close) "),
     );
     f.render_widget(list, popup);
 }
 
-fn draw_confirm_popup(f: &mut Frame, prompt: &str) {
+fn draw_confirm_popup(f: &mut Frame, theme: &Theme, prompt: &str) {
     let popup = centered_rect(52, 5, f.area());
     f.render_widget(Clear, popup);
     let p = Paragraph::new(Line::from(format!("  {prompt}"))).block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(ERR_COLOR))
-            .style(Style::default().bg(BG_ELEVATED))
+            .border_style(theme.status_err())
             .title(" Confirm Delete "),
     );
     f.render_widget(p, popup);
 }
 
-fn draw_help_overlay(f: &mut Frame) {
-    let popup = centered_rect(56, 13, f.area());
+fn draw_help_overlay(f: &mut Frame, theme: &Theme) {
+    let popup = centered_rect(54, 12, f.area());
     f.render_widget(Clear, popup);
     let lines = vec![
-        Line::styled("  1-5 / Tab       Switch workspace views", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  i / s           Focus command & search bar", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  /               Open slash command input", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  Ctrl+K          Open command palette", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  j / k / arrows  Navigate lists & repos", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  n               Toggle import neighbors in Explorer", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  a               Quick /analyze .", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  e               Export with Redaction Certificate", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  u / r           Check updates / Refresh", Style::default().fg(FG_PRIMARY)),
-        Line::styled("  q / Ctrl+C      Quit CodeAtlas", Style::default().fg(FG_PRIMARY)),
+        Line::from("  1-5 / Tab       Switch views"),
+        Line::from("  i / s           Focus command & search bar"),
+        Line::from("  /               Open slash command"),
+        Line::from("  Ctrl+K          Command palette"),
+        Line::from("  j / k / arrows  Navigate lists"),
+        Line::from("  n               Toggle imports in Explorer"),
+        Line::from("  a               Quick /analyze ."),
+        Line::from("  e               Export with Redaction Certificate"),
+        Line::from("  u / r           Check update / Refresh"),
+        Line::from("  q / Ctrl+C      Quit"),
     ];
     let p = Paragraph::new(lines).block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(ACCENT))
-            .style(Style::default().bg(BG_ELEVATED))
-            .title(" Keyboard Shortcuts (Esc to close) "),
+            .border_style(theme.border_focused())
+            .title(" Shortcuts (Esc close) "),
     );
     f.render_widget(p, popup);
 }
 
 pub fn run() -> Result<(), String> {
-    let mut terminal = TerminalGuard::enter().map_err(|e| format!("Failed to init terminal: {e}"))?;
+    let mut terminal =
+        TerminalGuard::enter().map_err(|e| format!("Failed to init terminal: {e}"))?;
     let mut app = App::new();
 
     while !app.should_quit {
@@ -1464,7 +1492,7 @@ pub fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ActiveTab;
+    use super::{truncate, ActiveTab};
 
     #[test]
     fn tab_navigation_wraps_cleanly() {
@@ -1472,5 +1500,11 @@ mod tests {
         assert_eq!(ActiveTab::Audit.next(), ActiveTab::Home);
         assert_eq!(ActiveTab::Home.prev(), ActiveTab::Audit);
         assert_eq!(ActiveTab::Repos.prev(), ActiveTab::Home);
+    }
+
+    #[test]
+    fn truncate_adds_ellipsis_cleanly() {
+        assert_eq!(truncate("short", 10), "short");
+        assert_eq!(truncate("abcdefghijkl", 6), "abcde…");
     }
 }
