@@ -119,6 +119,45 @@ export interface DiagnosticsInfo {
   recent_logs: string;
 }
 
+export interface SymbolNode {
+  id: number;
+  session_id: number;
+  file_path: string;
+  name: string;
+  kind: string;
+  line: number;
+  signature: string;
+}
+
+export interface FileSliceLine {
+  line_number: number;
+  text: string;
+}
+
+export interface FileSlice {
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  total_lines: number;
+  highlight_line: number;
+  lines: FileSliceLine[];
+}
+
+export interface GraphSummary {
+  session_id: number;
+  file_count: number;
+  symbol_count: number;
+  edge_count: number;
+  top_symbols: SymbolNode[];
+}
+
+export interface ChatRouteMeta {
+  tier: 0 | 1 | 2;
+  tier_label: string;
+  estimated_tokens: number;
+  matched_symbols: number;
+}
+
 interface RustAnalysisPayload {
   session_id: number;
   repo_name: string;
@@ -499,6 +538,50 @@ export class ApiService {
   static async getDiagnostics(): Promise<DiagnosticsInfo | null> {
     if (!isTauriRuntime()) return null;
     return await tauriInvoke<DiagnosticsInfo>('cmd_get_diagnostics');
+  }
+
+  /**
+   * Search indexed symbols in the local SQLite Code Graph
+   */
+  static async searchSymbols(sessionId: number, query: string, limit = 20): Promise<SymbolNode[]> {
+    if (!isTauriRuntime()) return [];
+    return await tauriInvoke<SymbolNode[]>('cmd_search_symbols', { sessionId, query, limit });
+  }
+
+  /**
+   * Fetch an exact line-numbered code slice from the local SQLite Code Graph
+   */
+  static async getFileSlice(
+    sessionId: number,
+    filePath: string,
+    line: number,
+    radius = 18,
+  ): Promise<FileSlice> {
+    return await tauriInvoke<FileSlice>('cmd_get_file_slice', {
+      sessionId,
+      filePath,
+      line,
+      radius,
+    });
+  }
+
+  /**
+   * Fetch Code Graph summary stats for an indexed session
+   */
+  static async getGraphSummary(sessionId: number): Promise<GraphSummary | null> {
+    if (!isTauriRuntime()) return null;
+    return await tauriInvoke<GraphSummary>('cmd_get_graph_summary', { sessionId });
+  }
+
+  /**
+   * Fetch incoming/outgoing import edges for a file or module
+   */
+  static async getSymbolNeighbors(
+    sessionId: number,
+    target: string,
+  ): Promise<{ outgoing: Array<{ from_file: string; to_module: string }>; incoming: Array<{ from_file: string; to_module: string }> }> {
+    if (!isTauriRuntime()) return { outgoing: [], incoming: [] };
+    return await tauriInvoke('cmd_get_symbol_neighbors', { sessionId, target });
   }
 
   /**

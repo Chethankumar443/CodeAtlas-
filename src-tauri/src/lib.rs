@@ -1,4 +1,5 @@
 mod analyzer;
+mod code_graph;
 mod config;
 mod database;
 mod export;
@@ -75,6 +76,8 @@ struct AnalysisResultPayload {
     dependencies: Vec<analyzer::DependencyItem>,
     estimated_tokens: usize,
     mode_used: String,
+    symbol_count: i64,
+    edge_count: i64,
     prompt: String,
 }
 
@@ -474,11 +477,14 @@ async fn cmd_analyze_repo(
         summary.secret_warnings,
     )?;
 
+    let (symbol_count, edge_count) = code_graph::index_session_graph(session_id, &summary.indexed_files)
+        .unwrap_or((0, 0));
+
     append_log_line(
         "INFO",
         &format!(
-            "Completed analysis session_id={} files={} secrets={}",
-            session_id, summary.file_count, summary.secret_warnings
+            "Completed analysis session_id={} files={} symbols={} edges={} secrets={}",
+            session_id, summary.file_count, symbol_count, edge_count, summary.secret_warnings
         ),
     );
 
@@ -495,6 +501,8 @@ async fn cmd_analyze_repo(
         dependencies: summary.dependencies,
         estimated_tokens: summary.estimated_tokens,
         mode_used,
+        symbol_count,
+        edge_count,
         prompt: final_prompt,
     })
 }
@@ -503,17 +511,25 @@ fn build_chat_messages(
     message: String,
     history: Vec<ChatMessage>,
     session_id: Option<i64>,
+    micro_context: Option<&str>,
 ) -> Vec<ChatMessage> {
     let mut msgs = Vec::new();
     if let Some(id) = session_id {
         if let Ok(Some(sess)) = get_session(id) {
-            msgs.push(ChatMessage {
-                role: "system".into(),
-                content: format!(
-                    "You are GRIS Codebase Copilot for {}.\n\nRepository Blueprint Context:\n{}",
+            let ctx = match micro_context {
+                Some(mc) if !mc.trim().is_empty() => format!(
+                    "You are CodeAtlas Copilot for {}. Always cite exact `path/to/file:line` references from the local code slices below.\n\n{}",
+                    sess.repo_name, mc
+                ),
+                _ => format!(
+                    "You are CodeAtlas Copilot for {}. Always cite exact `path/to/file:line` references when available.\n\nRepository Blueprint Context:\n{}",
                     sess.repo_name,
                     sess.generated_prompt.chars().take(10000).collect::<String>()
                 ),
+            };
+            msgs.push(ChatMessage {
+                role: "system".into(),
+                content: ctx,
             });
         }
     }
@@ -532,18 +548,71 @@ fn build_chat_messages(
 }
 
 #[tauri::command]
+fn cmd_search_symbols(
+    session_id: i64,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<code_graph::SymbolNode>, String> {
+    code_graph::search_symbols(session_id, &query, limit.unwrap_or(20))
+}
+
+#[tauri::command]
+fn cmd_get_file_slice(
+    session_id: i64,
+    file_path: String,
+    line: usize,
+    radius: Option<usize>,
+) -> Result<code_graph::FileSlice, String> {
+    code_graph::get_file_slice(session_id, &file_path, line, radius.unwrap_or(18))
+}
+
+#[tauri::command]
+fn cmd_get_graph_summary(session_id: i64) -> Result<code_graph::GraphSummary, String> {
+    code_graph::get_graph_summary(session_id)
+}
+
+#[tauri::command]
+fn cmd_get_symbol_neighbors(
+    session_id: i64,
+    target: String,
+) -> Result<serde_json::Value, String> {
+    let (outgoing, incoming) = code_graph::get_neighbors(session_id, &target)?;
+    Ok(serde_json::json!({ "outgoing": outgoing, "incoming": incoming }))
+}
+
+#[tauri::command]
 async fn cmd_chat(
     message: String,
     history: Vec<ChatMessage>,
     session_id: Option<i64>,
 ) -> Result<String, String> {
+    if let Some(sid) = session_id {
+        let route = code_graph::route_copilot_query(sid, &message);
+        if let Some(direct) = route.direct_answer {
+            return Ok(direct);
+        }
+        let cfg = load_config();
+        let api_key = get_api_key();
+        let is_local = cfg.base_url.contains("localhost") || cfg.base_url.contains("127.0.0.1");
+        if !is_local && api_key.as_deref().unwrap_or("").is_empty() {
+            return Err("No API key configured. Open Settings to paste an OpenRouter, Groq, or OpenAI key.".into());
+        }
+        let mc = if route.tier == 1 {
+            Some(route.context_block.as_str())
+        } else {
+            None
+        };
+        let msgs = build_chat_messages(message, history, session_id, mc);
+        return generate_completion(&cfg.base_url, api_key.as_deref(), &cfg.model_id, msgs).await;
+    }
+
     let cfg = load_config();
     let api_key = get_api_key();
     let is_local = cfg.base_url.contains("localhost") || cfg.base_url.contains("127.0.0.1");
     if !is_local && api_key.as_deref().unwrap_or("").is_empty() {
         return Err("No API key configured. Open Settings to paste an OpenRouter, Groq, or OpenAI key.".into());
     }
-    let msgs = build_chat_messages(message, history, session_id);
+    let msgs = build_chat_messages(message, history, session_id, None);
     generate_completion(&cfg.base_url, api_key.as_deref(), &cfg.model_id, msgs).await
 }
 
@@ -559,6 +628,31 @@ async fn cmd_chat_stream(
     history: Vec<ChatMessage>,
     session_id: Option<i64>,
 ) -> Result<String, String> {
+    let route = session_id.map(|sid| code_graph::route_copilot_query(sid, &message));
+
+    if let Some(ref r) = route {
+        if let Ok(meta_json) = serde_json::to_string(&serde_json::json!({
+            "tier": r.tier,
+            "tier_label": r.tier_label,
+            "estimated_tokens": r.estimated_tokens,
+            "matched_symbols": r.matched_symbols,
+        })) {
+            let _ = window.eval(&format!(
+                "window.dispatchEvent(new CustomEvent('gris:chat-meta', {{ detail: {} }}));",
+                meta_json
+            ));
+        }
+        if let Some(ref direct) = r.direct_answer {
+            if let Ok(json_delta) = serde_json::to_string(direct) {
+                let _ = window.eval(&format!(
+                    "window.dispatchEvent(new CustomEvent('gris:chat-chunk', {{ detail: {} }}));",
+                    json_delta
+                ));
+            }
+            return Ok(direct.clone());
+        }
+    }
+
     let cfg = load_config();
     let api_key = get_api_key();
     let is_local = cfg.base_url.contains("localhost") || cfg.base_url.contains("127.0.0.1");
@@ -572,7 +666,11 @@ async fn cmd_chat_stream(
     let cancel = chat_cancel_flag();
     cancel.store(false, Ordering::Relaxed);
 
-    let msgs = build_chat_messages(message, history, session_id);
+    let micro_ctx = route
+        .as_ref()
+        .filter(|r| r.tier == 1 && !r.context_block.is_empty())
+        .map(|r| r.context_block.as_str());
+    let msgs = build_chat_messages(message, history, session_id, micro_ctx);
     let win_chunk = window.clone();
 
     let result = generate_completion_stream(
@@ -699,6 +797,10 @@ pub fn run() {
             cmd_window_start_dragging,
             cmd_pick_local_folder,
             cmd_analyze_repo,
+            cmd_search_symbols,
+            cmd_get_file_slice,
+            cmd_get_graph_summary,
+            cmd_get_symbol_neighbors,
             cmd_chat,
             cmd_chat_stream,
             cmd_stop_chat,
