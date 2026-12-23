@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-const SERVICE_NAME: &str = "GitReverseDesktop";
+const SERVICE_NAME: &str = "CodeAtlas";
+const LEGACY_SERVICE_NAME: &str = "GitReverseDesktop";
 const KEY_API_KEY: &str = "openai_api_key";
 const KEY_GITHUB_TOKEN: &str = "github_token";
 
@@ -59,17 +60,31 @@ impl Default for AppConfig {
     }
 }
 
+pub fn legacy_config_dir() -> PathBuf {
+    let base = dirs::data_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("GitReverse")
+}
+
 pub fn config_dir() -> PathBuf {
     let base = dirs::data_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("GitReverse");
+    let dir = base.join("CodeAtlas");
     let _ = fs::create_dir_all(&dir);
     dir
 }
 
 pub fn config_path() -> PathBuf {
-    config_dir().join("git_reverse_config.json")
+    let target = config_dir().join("codeatlas_config.json");
+    if !target.exists() {
+        let legacy = legacy_config_dir().join("git_reverse_config.json");
+        if legacy.exists() {
+            let _ = fs::copy(&legacy, &target);
+        }
+    }
+    target
 }
 
 pub fn provider_base_url(preset: &str) -> Option<&'static str> {
@@ -90,10 +105,12 @@ pub fn provider_base_url(preset: &str) -> Option<&'static str> {
 }
 
 pub fn get_secret(key: &str) -> Option<String> {
-    if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
-        if let Ok(val) = entry.get_password() {
-            if !val.is_empty() {
-                return Some(val);
+    for service in [SERVICE_NAME, LEGACY_SERVICE_NAME] {
+        if let Ok(entry) = keyring::Entry::new(service, key) {
+            if let Ok(val) = entry.get_password() {
+                if !val.is_empty() {
+                    return Some(val);
+                }
             }
         }
     }

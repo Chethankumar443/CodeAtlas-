@@ -308,8 +308,8 @@ export default function AppDashboard() {
         runAnalysis(folderPath);
       }
     };
-    window.addEventListener('gris:folder-dropped', onFolderDropped);
-    return () => window.removeEventListener('gris:folder-dropped', onFolderDropped);
+    window.addEventListener('codeatlas:folder-dropped', onFolderDropped);
+    return () => window.removeEventListener('codeatlas:folder-dropped', onFolderDropped);
   }, [runAnalysis]);
 
   useEffect(() => {

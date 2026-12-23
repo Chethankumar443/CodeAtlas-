@@ -3,8 +3,8 @@
 
 fn main() {
     if std::env::args().any(|arg| arg == "--mcp") {
-        gris_desktop_lib::run_mcp_server();
+        codeatlas_lib::run_mcp_server();
         return;
     }
-    gris_desktop_lib::run()
+    codeatlas_lib::run()
 }

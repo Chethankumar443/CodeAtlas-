@@ -112,8 +112,8 @@ export const AnalyzePane: React.FC<HeroProps> = ({
     const onDragState = (e: Event) => {
       setIsDragging(Boolean((e as CustomEvent<boolean>).detail));
     };
-    window.addEventListener('gris:drag-state', onDragState);
-    return () => window.removeEventListener('gris:drag-state', onDragState);
+    window.addEventListener('codeatlas:drag-state', onDragState);
+    return () => window.removeEventListener('codeatlas:drag-state', onDragState);
   }, []);
 
   const handlePickLocalFolder = async () => {

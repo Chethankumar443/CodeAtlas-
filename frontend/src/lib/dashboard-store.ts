@@ -1,7 +1,6 @@
 /**
- * Git Reverse — Desktop Dashboard Store & State Manager
- * Implements @bagui/dashboard-store pattern for local persistence,
- * telemetry monitoring, active workspace tabs, and spending metrics.
+ * CodeAtlas — Desktop Dashboard Store & State Manager
+ * Implements local persistence, telemetry monitoring, active workspace tabs, and spending metrics.
  */
 import type { RepositoryAnalysis, SessionHistoryItem } from '../types';
 
@@ -44,7 +43,9 @@ class DashboardStore {
   constructor() {
     if (typeof window !== 'undefined') {
       try {
-        const saved = localStorage.getItem('git_reverse_dashboard_store');
+        const saved =
+          localStorage.getItem('codeatlas_dashboard_store') ??
+          localStorage.getItem('git_reverse_dashboard_store');
         if (saved) {
           const parsed = JSON.parse(saved);
           this.state = { ...this.state, ...parsed };
@@ -63,7 +64,7 @@ class DashboardStore {
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem(
-          'git_reverse_dashboard_store',
+          'codeatlas_dashboard_store',
           JSON.stringify({
             activeTab: this.state.activeTab,
             currentAnalysis: this.state.currentAnalysis,

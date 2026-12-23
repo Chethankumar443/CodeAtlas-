@@ -117,7 +117,7 @@ fn handle_tool_call(name: &str, args: &Value) -> Result<Value, String> {
 }
 
 /// Runs a local read-only Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
-/// Launch with: `git-reverse-desktop.exe --mcp`
+/// Launch with: `codeatlas mcp` or `codeatlas-desktop --mcp`
 pub fn run_stdio_mcp_server() {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
