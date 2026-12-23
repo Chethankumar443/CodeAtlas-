@@ -11,6 +11,8 @@ import {
 } from '@primer/octicons-react';
 import { ThinkingOrb, type OrbState } from 'thinking-orbs';
 import { Separator } from '@/components/ui/separator';
+import { Badge } from '@/components/ui/badge';
+import { Progress, ProgressTrack, ProgressIndicator } from '@/components/ui/progress';
 import { Button } from '@/components/ui/button';
 import { ShimmerText } from '@/components/ui/agent-thinking';
 import {
@@ -149,9 +151,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span className="flex-1 text-left">{label}</span>
 
                 {showAnalyzeSpinner && backgroundJob && (
-                  <span className="font-mono text-[10px] text-foreground/75 tabular-nums">
+                  <Badge variant="secondary" className="font-mono text-[10px] px-1.5 py-0 tabular-nums">
                     {String(backgroundJob.phaseIndex + 1).padStart(2, '0')}/{String(backgroundJob.totalPhases).padStart(2, '0')}
-                  </span>
+                  </Badge>
                 )}
 
                 {showInsightsReady && (
@@ -203,9 +205,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Separator className="my-2.5" />
             <div className="px-2 pb-1.5 flex items-center justify-between text-[10.5px] font-medium text-muted-foreground/75">
               <span>Running in background</span>
-              <span className="font-mono text-[10px] tabular-nums">
+              <Badge variant="secondary" className="font-mono text-[10px] px-1.5 py-0 tabular-nums">
                 {String(backgroundJob.phaseIndex + 1).padStart(2, '0')}/{String(backgroundJob.totalPhases).padStart(2, '0')}
-              </span>
+              </Badge>
             </div>
             <button
               type="button"
@@ -225,12 +227,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </ShimmerText>
                 </div>
               </div>
-              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-foreground/75 transition-all duration-500 ease-out"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
+              <Progress value={progressPct} className="mt-2 gap-0">
+                <ProgressTrack className="h-1">
+                  <ProgressIndicator />
+                </ProgressTrack>
+              </Progress>
             </button>
           </>
         )}

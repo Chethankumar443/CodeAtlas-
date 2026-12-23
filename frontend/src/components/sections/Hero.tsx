@@ -11,6 +11,7 @@ import {
 } from '@primer/octicons-react';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import {
   Composer,
   ComposerInput,
@@ -281,46 +282,45 @@ export const AnalyzePane: React.FC<HeroProps> = ({
                   <span>Local folder</span>
                 </Button>
                 <div className="mx-0.5 h-3.5 w-px bg-border" />
-                {MODES.map((m) => (
-                  <Button
-                    key={m.id}
-                    type="button"
-                    size="xs"
-                    variant={mode === m.id ? 'secondary' : 'ghost'}
-                    onClick={() => onModeChange(m.id)}
-                    disabled={running}
-                    title={m.title}
-                    className={
-                      mode === m.id
-                        ? 'font-medium text-foreground'
-                        : 'font-normal text-muted-foreground'
-                    }
-                  >
-                    {m.label}
-                  </Button>
-                ))}
+                <SegmentedControl size="sm" role="radiogroup" aria-label="Analysis mode">
+                  {MODES.map((m) => (
+                    <SegmentedControlItem
+                      key={m.id}
+                      role="radio"
+                      aria-checked={mode === m.id}
+                      data-checked={mode === m.id ? '' : undefined}
+                      disabled={running}
+                      title={m.title}
+                      onClick={() => onModeChange(m.id)}
+                      className="text-[11.5px] sm:h-6"
+                    >
+                      {m.label}
+                    </SegmentedControlItem>
+                  ))}
+                </SegmentedControl>
               </ComposerActionGroup>
               <ComposerActionGroup align="end">
-                <div
-                  className="hidden sm:flex items-center gap-0.5 rounded-md border border-border bg-muted/30 p-0.5"
+                <SegmentedControl
+                  size="sm"
+                  role="radiogroup"
+                  aria-label="Token budget slicer"
                   title="Token budget slicer (keeps digest within free-tier context limits)"
+                  className="hidden sm:flex"
                 >
                   {BUDGETS.map((b) => (
-                    <button
+                    <SegmentedControlItem
                       key={b.value}
-                      type="button"
+                      role="radio"
+                      aria-checked={tokenBudget === b.value}
+                      data-checked={tokenBudget === b.value ? '' : undefined}
                       disabled={running}
                       onClick={() => onTokenBudgetChange(b.value)}
-                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
-                        tokenBudget === b.value
-                          ? 'bg-background font-medium text-foreground shadow-2xs'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
+                      className="font-mono text-[10.5px] sm:h-6 px-2"
                     >
                       {b.label}
-                    </button>
+                    </SegmentedControlItem>
                   ))}
-                </div>
+                </SegmentedControl>
                 <ComposerSubmit
                   render={
                     <Button

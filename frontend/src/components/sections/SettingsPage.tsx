@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Separator } from '@/components/ui/separator';
 import {
   Dialog,
@@ -351,26 +352,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ theme, onToggleTheme
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Label htmlFor="gris-model-id">Model</Label>
             {models.length > 0 && (
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={!freeOnly ? 'secondary' : 'ghost'}
+              <SegmentedControl size="sm" role="radiogroup" aria-label="Filter models">
+                <SegmentedControlItem
+                  role="radio"
+                  aria-checked={!freeOnly}
+                  data-checked={!freeOnly ? '' : undefined}
                   onClick={() => setFreeOnly(false)}
-                  className="font-mono text-[11px] tabular-nums"
+                  className="font-mono text-[11px] tabular-nums sm:h-6"
                 >
                   All ({models.length})
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={freeOnly ? 'secondary' : 'ghost'}
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  role="radio"
+                  aria-checked={freeOnly}
+                  data-checked={freeOnly ? '' : undefined}
                   onClick={() => setFreeOnly(true)}
-                  className="font-mono text-[11px] tabular-nums"
+                  className="font-mono text-[11px] tabular-nums sm:h-6"
                 >
                   Free ({freeCount})
-                </Button>
-              </div>
+                </SegmentedControlItem>
+              </SegmentedControl>
             )}
           </div>
 
