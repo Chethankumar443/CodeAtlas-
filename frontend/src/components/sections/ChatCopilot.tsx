@@ -38,8 +38,10 @@ import {
 } from '@/components/ui/composer';
 import { AgentThinking, type ThinkingStep } from '@/components/ui/agent-thinking';
 import { AgentStudioAvatar, type AgentAvatarState } from '@/components/ui/agent-avatar';
+import { MarkdownMessage } from '@/components/ai-elements/markdown-message';
+import { CodeBlock } from '@/components/ai-elements/code-block';
 import { ApiService, type ChatRouteMeta, type FileSlice } from '../../lib/api';
-import { parseCitations, predictQueryRoute } from '../../lib/copilot-utils';
+import { predictQueryRoute } from '../../lib/copilot-utils';
 import type { ChatMessage, SessionHistoryItem } from '../../types';
 
 interface ChatCopilotProps {
@@ -98,6 +100,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
   const [citationSlice, setCitationSlice] = useState<FileSlice | null>(null);
   const [citationTarget, setCitationTarget] = useState<{ filePath: string; line: number } | null>(null);
   const [copiedSlice, setCopiedSlice] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const streamingRef = useRef('');
@@ -290,28 +293,12 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
     }
   };
 
-  const renderMessageContent = (content: string, isUser: boolean) => {
-    if (isUser) return content;
-    const segments = parseCitations(content);
-    return segments.map((seg, i) => {
-      if (seg.type === 'text') {
-        return <React.Fragment key={i}>{seg.text}</React.Fragment>;
-      }
-      return (
-        <button
-          key={i}
-          type="button"
-          onClick={() => openCitationPreview(seg.filePath, seg.line)}
-          title={`Preview ${seg.filePath} around line ${seg.line}`}
-          className="mx-0.5 inline-flex items-center gap-1 rounded border border-border bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent cursor-pointer align-baseline"
-        >
-          <CodeIcon size={11} className="shrink-0 text-muted-foreground" />
-          <span>
-            {seg.filePath}:{seg.line}
-          </span>
-        </button>
-      );
-    });
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId(null), 1800);
+    } catch {}
   };
 
   const draftText = getComposerText(composerValue);
@@ -367,7 +354,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
 
       {/* Editorial Transcript */}
       <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="mx-auto flex max-w-[740px] flex-col">
+        <div className="mx-auto flex max-w-[780px] flex-col">
           {messages.length === 0 ? (
             <div className="py-8 gris-rise">
               <div className="flex items-center gap-3">
@@ -406,25 +393,52 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                 return (
                   <React.Fragment key={msg.id}>
                     <div className="py-4 gris-rise">
-                      <div className="mb-1.5 flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
-                        {!isUser && <AgentStudioAvatar state="idle" size="sm" />}
-                        <span>{isUser ? 'You' : 'CodeAtlas Agent'}</span>
-                        {!isUser && msg.routeMeta && (
-                          <Badge
-                            variant={msg.routeMeta.tier === 0 ? 'success' : 'secondary'}
-                            className="font-mono text-[10px] normal-case tracking-normal px-1.5 py-0"
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                          {!isUser && <AgentStudioAvatar state="idle" size="sm" />}
+                          <span>{isUser ? 'You' : 'CodeAtlas Agent'}</span>
+                          {!isUser && msg.routeMeta && (
+                            <Badge
+                              variant={msg.routeMeta.tier === 0 ? 'success' : 'secondary'}
+                              className="font-mono text-[10px] normal-case tracking-normal px-1.5 py-0"
+                            >
+                              {msg.routeMeta.tier_label}
+                            </Badge>
+                          )}
+                        </div>
+                        {!isUser && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(msg.id, msg.content)}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                            title="Copy message"
                           >
-                            {msg.routeMeta.tier_label}
-                          </Badge>
+                            {copiedMsgId === msg.id ? (
+                              <>
+                                <CheckIcon size={11} className="text-emerald-500" />
+                                <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <CopyIcon size={11} />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
                         )}
                       </div>
-                      <div
-                        className={`text-[13px] leading-[1.65] whitespace-pre-wrap ${
-                          isUser ? 'text-foreground font-medium' : 'text-foreground/90 pl-8'
-                        }`}
-                      >
-                        {renderMessageContent(msg.content, isUser)}
-                      </div>
+                      {isUser ? (
+                        <div className="text-[13px] font-medium leading-[1.65] whitespace-pre-wrap text-foreground">
+                          {msg.content}
+                        </div>
+                      ) : (
+                        <div className="pl-8">
+                          <MarkdownMessage
+                            content={msg.content}
+                            onOpenCitation={openCitationPreview}
+                          />
+                        </div>
+                      )}
                     </div>
                     {idx < messages.length - 1 && <Separator />}
                   </React.Fragment>
@@ -437,7 +451,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                   <div className="py-4">
                     {streamingText ? (
                       <div className="gris-rise">
-                        <div className="mb-1.5 flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                        <div className="mb-2 flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
                           <AgentStudioAvatar state="streaming" size="sm" />
                           <span>CodeAtlas Agent · streaming</span>
                           {activeRouteMeta && (
@@ -446,9 +460,12 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                             </Badge>
                           )}
                         </div>
-                        <div className="pl-8 text-[13px] leading-[1.65] whitespace-pre-wrap text-foreground/90">
-                          {renderMessageContent(streamingText, false)}
-                          <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-foreground/70 align-middle" />
+                        <div className="pl-8">
+                          <MarkdownMessage
+                            content={streamingText}
+                            onOpenCitation={openCitationPreview}
+                          />
+                          <span className="mt-1 inline-block h-3.5 w-1.5 animate-pulse bg-foreground/70 align-middle" />
                         </div>
                       </div>
                     ) : (
@@ -473,7 +490,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
 
       {/* Official coss UI Composer with History Repo Picker + Pre-Send Token Meter + Stop Button */}
       <div className="px-6 pb-5 pt-2">
-        <div className="mx-auto max-w-[740px]">
+        <div className="mx-auto max-w-[780px]">
           <Composer
             value={composerValue}
             onValueChange={setComposerValue}
@@ -644,24 +661,13 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                 {citationError}
               </div>
             ) : citationSlice ? (
-              <div className="rounded-lg border border-border bg-card overflow-hidden">
-                {citationSlice.lines.map((ln) => {
-                  const isTarget = ln.line_number === citationSlice.highlight_line;
-                  return (
-                    <div
-                      key={ln.line_number}
-                      className={`flex gap-3 px-3 py-0.5 ${
-                        isTarget ? 'bg-amber-500/15 text-foreground font-medium' : 'text-muted-foreground'
-                      }`}
-                    >
-                      <span className="w-10 shrink-0 select-none text-right opacity-55 tabular-nums">
-                        {ln.line_number}
-                      </span>
-                      <span className="whitespace-pre text-foreground/90">{ln.text || ' '}</span>
-                    </div>
-                  );
-                })}
-              </div>
+              <CodeBlock
+                code={citationSlice.lines.map((ln) => ln.text).join('\n')}
+                language={citationSlice.file_path.split('.').pop() || 'text'}
+                startLine={citationSlice.start_line}
+                highlightLine={citationSlice.highlight_line}
+                maxHeightClass="max-h-[calc(100vh-190px)]"
+              />
             ) : null}
           </div>
         </SheetPopup>

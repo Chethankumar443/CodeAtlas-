@@ -90,13 +90,18 @@ test('copilot-utils.ts parseCitations regex matches file:line paths and ignores 
   ]);
 });
 
-test('ChatCopilot.tsx integrates coss UI Sheet drawer, getFileSlice, gris:chat-meta, and Esc abort', () => {
+test('ChatCopilot.tsx & AI Elements integrate Sheet drawer, getFileSlice, MarkdownMessage, CodeBlock, and Esc abort', () => {
   const copilot = read('frontend/src/components/sections/ChatCopilot.tsx');
+  const md = read('frontend/src/components/ai-elements/markdown-message.tsx');
+  const cb = read('frontend/src/components/ai-elements/code-block.tsx');
   assert.ok(copilot.includes("@/components/ui/sheet"), 'Missing coss UI Sheet import');
+  assert.ok(copilot.includes("@/components/ai-elements/markdown-message"), 'Missing MarkdownMessage AI Element import');
+  assert.ok(copilot.includes("@/components/ai-elements/code-block"), 'Missing CodeBlock AI Element import');
   assert.ok(copilot.includes('ApiService.getFileSlice'), 'Missing ApiService.getFileSlice call');
   assert.ok(copilot.includes('gris:chat-meta'), 'Missing gris:chat-meta listener');
   assert.ok(copilot.includes('predictQueryRoute'), 'Missing live pre-send token meter');
-  assert.ok(copilot.includes('parseCitations'), 'Missing citation parser integration');
+  assert.ok(md.includes('parseCitations'), 'Missing citation parser integration in MarkdownMessage');
+  assert.ok(cb.includes('tokenizeLine'), 'Missing syntax highlighter in CodeBlock');
   assert.ok(copilot.includes("e.key === 'Escape'") || copilot.includes('Escape'), 'Missing Escape key abort handler');
 });
 

@@ -18,8 +18,10 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsList, TabsTab, TabsPanel } from '@/components/ui/tabs';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Progress } from '@/components/ui/progress';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import { AgentThinking } from '@/components/ui/agent-thinking';
+import { MarkdownMessage } from '@/components/ai-elements/markdown-message';
 import {
   ApiService,
   type BlastRadiusReport,
@@ -60,6 +62,7 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
   const [copied, setCopied] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'pdf' | 'markdown' | 'agents_md' | 'cursorrules' | 'claude_md' | null>(null);
+  const [blueprintView, setBlueprintView] = useState<'formatted' | 'raw'>('formatted');
   const [blastReport, setBlastReport] = useState<BlastRadiusReport | null>(null);
   const [loadingBlast, setLoadingBlast] = useState(false);
 
@@ -291,10 +294,32 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
                 <TabsTab value="languages">Languages</TabsTab>
               </TabsList>
 
-              <Button variant="outline" size="xs" onClick={handleCopy} disabled={!promptText}>
-                {copied ? <CheckIcon size={12} className="text-emerald-500" /> : <CopyIcon size={12} />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <SegmentedControl size="sm" role="radiogroup" aria-label="Blueprint view mode">
+                  <SegmentedControlItem
+                    role="radio"
+                    aria-checked={blueprintView === 'formatted'}
+                    data-checked={blueprintView === 'formatted' ? '' : undefined}
+                    onClick={() => setBlueprintView('formatted')}
+                    className="text-[11px] sm:h-6"
+                  >
+                    Formatted
+                  </SegmentedControlItem>
+                  <SegmentedControlItem
+                    role="radio"
+                    aria-checked={blueprintView === 'raw'}
+                    data-checked={blueprintView === 'raw' ? '' : undefined}
+                    onClick={() => setBlueprintView('raw')}
+                    className="text-[11px] sm:h-6"
+                  >
+                    Raw
+                  </SegmentedControlItem>
+                </SegmentedControl>
+                <Button variant="outline" size="xs" onClick={handleCopy} disabled={!promptText}>
+                  {copied ? <CheckIcon size={12} className="text-emerald-500" /> : <CopyIcon size={12} />}
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
+                </Button>
+              </div>
             </div>
 
             <TabsPanel value="blueprint">
@@ -302,6 +327,10 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
                 {loadingPrompt ? (
                   <div className="flex items-center justify-center py-16">
                     <AgentThinking label="Loading blueprint from SQLite…" state="working" compact />
+                  </div>
+                ) : blueprintView === 'formatted' ? (
+                  <div className="max-h-[600px] overflow-auto p-6">
+                    <MarkdownMessage content={promptText || 'No blueprint content available.'} />
                   </div>
                 ) : (
                   <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-5 font-mono text-[12px] leading-[1.65] text-foreground">
