@@ -222,6 +222,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ theme, onToggleTheme
       setGithubToken('');
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
+    } catch (err: any) {
+      const msg = typeof err === 'string' ? err : err?.message || 'Could not save settings.';
+      setTestResult({ ok: false, message: msg });
     } finally {
       setSaving(false);
     }
