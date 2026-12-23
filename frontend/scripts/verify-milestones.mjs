@@ -368,8 +368,8 @@ test('TUI: Single codeatlas binary embeds Ratatui + Crossterm interactive UI sha
   const tui = read('src-tauri/src/bin/tui.rs');
   assert.ok(tui.includes('struct TerminalGuard'), 'Missing panic-safe TerminalGuard cleanup');
   assert.ok(tui.includes('mpsc::channel'), 'Missing non-blocking background worker channel');
-  for (const view of ['draw_repos', 'draw_search', 'draw_summary', 'draw_audit', 'draw_export_modal']) {
-    assert.ok(tui.includes(`fn ${view}`), `Missing TUI view ${view}`);
+  for (const fnName of ['draw_banner', 'draw_stream', 'draw_popup', 'draw_composer', 'parse_slash_command', 'parse_at_slice']) {
+    assert.ok(tui.includes(`fn ${fnName}`), `Missing TUI function ${fnName}`);
   }
 });
 
