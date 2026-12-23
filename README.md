@@ -41,9 +41,15 @@ Export ready-to-commit `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, or of
 
 ## Installation
 
+Download **installer scripts** (`install.ps1` for Windows, `install.sh` for macOS/Linux) or native platform binaries directly from the **Assets** section of `v2.1.0` on GitHub Releases:
+
+- **Windows (x64):** `CodeAtlas_2.1.0_x64_en-US.msi`, `codeatlas-desktop.exe`, `codeatlas-cli-windows-x64.exe`, `install.ps1`
+- **macOS (x64 / Rosetta 2):** `CodeAtlas_2.1.0_x64.dmg`, `codeatlas-cli-macos-x64`, `install.sh`
+- **Linux (x64):** `CodeAtlas_2.1.0_amd64.AppImage`, `CodeAtlas_2.1.0_amd64.deb`, `codeatlas-cli-linux-x64`, `install.sh`
+
 ### Windows (PowerShell)
 
-Download **CodeAtlas Desktop** and the standalone **`codeatlas` CLI** from `v2.1.0` (or grab the `.msi` installer from the **Releases** tab):
+Download **CodeAtlas Desktop** and the standalone **`codeatlas` CLI** from `v2.1.0` (or run `.\install.ps1` with `$env:CODEATLAS_DESKTOP="1"`):
 
 ```powershell
 # Desktop binary
@@ -122,11 +128,16 @@ Every command shares the exact same local SQLite Code Graph (`codeatlas.db`) as 
 | :--- | :--- |
 | `codeatlas analyze <path\|url> [--budget N] [--json]` | Index a local folder or GitHub repo into SQLite with 15-rule secret redaction |
 | `codeatlas repos [--query TEXT] [--json]` | List all locally indexed repositories and session IDs |
+| `codeatlas summary [--session ID] [--json]` | Show file, symbol, edge counts, and top symbols for a session |
 | `codeatlas search <query> [--session ID] [--limit N] [--json]` | Instant 0-token FTS5 symbol search |
 | `codeatlas slice <file> <line> [--radius N] [--session ID] [--json]` | Print a secret-redacted, line-numbered code slice |
 | `codeatlas neighbors <file> [--session ID] [--json]` | Show incoming and outgoing import edges |
 | `codeatlas audit [--session ID] [--json]` | Offline git blast-radius, diff secret scan, and SPDX license risk report |
 | `codeatlas export <format> [--session ID] [--json]` | Export `agents_md`, `cursorrules`, `claude_md`, `markdown`, or `pdf` |
+| `codeatlas delete <session_id> [--json]` | Delete an indexed repository session from SQLite |
+| `codeatlas status [--json]` | Show local database path, size, session count, and disk health |
+| `codeatlas update [--json]` | Check GitHub Releases for a newer CodeAtlas version |
+| `codeatlas open` | Launch the paired `codeatlas-desktop` GUI application |
 | `codeatlas mcp` | Start the headless read-only JSON-RPC 2.0 stdio MCP server |
 
 ---

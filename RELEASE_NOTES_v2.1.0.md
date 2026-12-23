@@ -8,9 +8,12 @@
 
 | Platform | Desktop App Asset | Standalone CLI Asset | Quick Install / Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows (x64)** | `CodeAtlas_2.1.0_x64_en-US.msi`<br>`codeatlas-desktop.exe` | `codeatlas-cli-windows-x64.exe` | Run `.msi` or portable `.exe`; rename CLI to `codeatlas.exe` in a folder on `PATH`. |
-| **macOS (x64 / Rosetta 2)** | `CodeAtlas_2.1.0_x64.dmg` | `codeatlas-cli-macos-x64` | Open `.dmg` and drag to `/Applications`. If unsigned warning appears: `xattr -dr com.apple.quarantine /Applications/CodeAtlas.app`. |
-| **Linux (x64)** | `CodeAtlas_2.1.0_amd64.AppImage`<br>`CodeAtlas_2.1.0_amd64.deb` | `codeatlas-cli-linux-x64` | `chmod +x *.AppImage` or `sudo dpkg -i *.deb`; `chmod +x` CLI and move to `~/.local/bin/codeatlas`. |
+| **Windows (x64)** | `CodeAtlas_2.1.0_x64_en-US.msi`<br>`codeatlas-desktop.exe` | `codeatlas-cli-windows-x64.exe` | Run `.msi` or portable `.exe`; or run `install.ps1` to install CLI (and optional Desktop/MSI). |
+| **macOS (x64 / Rosetta 2)** | `CodeAtlas_2.1.0_x64.dmg` | `codeatlas-cli-macos-x64` | Open `.dmg` and drag to `/Applications` (unsigned: `xattr -dr com.apple.quarantine /Applications/CodeAtlas.app`). Or run `sh install.sh`. |
+| **Linux (x64)** | `CodeAtlas_2.1.0_amd64.AppImage`<br>`CodeAtlas_2.1.0_amd64.deb` | `codeatlas-cli-linux-x64` | `chmod +x *.AppImage` or `sudo dpkg -i *.deb`; or run `sh install.sh`. |
+| **Installer Scripts** | `install.ps1` (Windows) | `install.sh` (macOS / Linux) | Download from **Assets** below and run directly to fetch and configure `codeatlas` on `PATH` (`gh` CLI required). |
+
+> **Platform binary note:** Only Windows uses `.exe`. macOS builds native `.dmg` + `codeatlas-cli-macos-x64`, and Linux builds native `.AppImage` + `.deb` + `codeatlas-cli-linux-x64`.
 
 ### Quick CLI Download via GitHub CLI (`gh`)
 
@@ -38,7 +41,7 @@ mv ~/.local/bin/codeatlas-cli-linux-x64 ~/.local/bin/codeatlas && chmod +x ~/.lo
 
 ### Standalone `codeatlas` CLI
 - Shares `codeatlas_lib` and the local SQLite database (`codeatlas.db`) with **CodeAtlas Desktop**—zero duplicate indexing.
-- **8 offline-first subcommands** with `--json` output: `analyze`, `repos`, `search`, `slice`, `neighbors`, `audit`, `export`, and `mcp`.
+- **13 offline-first subcommands** with `--json` output: `analyze`, `repos`, `summary`, `search`, `slice`, `neighbors`, `audit`, `export`, `delete`, `status`, `update`, `open`, and `mcp`.
 - Clean MCP integration for Cursor, Claude Desktop, and Windsurf via `codeatlas mcp`.
 
 ### Complete CodeAtlas Rebrand & Seamless Migration
@@ -55,4 +58,4 @@ mv ~/.local/bin/codeatlas-cli-linux-x64 ~/.local/bin/codeatlas && chmod +x ~/.lo
 
 ## Verification
 - Frontend production build (`tsc --noEmit && vite build`): **Passed**
-- Automated verification suite (`node frontend/scripts/verify-milestones.mjs`): **21 passed, 0 failed** (IPC parity, CLI subcommands, zero-legacy rebrand gate, and cross-platform CI assertions).
+- Automated verification suite (`node frontend/scripts/verify-milestones.mjs`): **22 passed, 0 failed** (IPC parity, 13 CLI subcommands, zero-legacy rebrand gate, updater, and cross-platform CI assertions).

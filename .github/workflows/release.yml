@@ -118,6 +118,11 @@ jobs:
           path: dist-artifacts
           merge-multiple: true
 
+      - name: Include installer scripts in release assets
+        run: |
+          cp install.sh install.ps1 dist-artifacts/
+          chmod +x dist-artifacts/install.sh
+
       - name: Verify at least one artifact was downloaded
         run: |
           ls -la dist-artifacts
