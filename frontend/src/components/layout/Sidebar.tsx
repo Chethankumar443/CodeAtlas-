@@ -92,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     loadTelemetry();
     const timer = setInterval(loadTelemetry, 25000);
     return () => clearInterval(timer);
-  }, []);
+  }, [activeTab]);
 
   const isBgRunning = Boolean(backgroundJob?.running);
   const progressPct = isBgRunning && backgroundJob

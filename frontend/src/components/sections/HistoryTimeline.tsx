@@ -193,7 +193,7 @@ export const HistoryTimeline: React.FC<HistoryTimelineProps> = ({ onSelectHistor
                         <Button
                           variant="ghost"
                           size="icon-xs"
-                          className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                          className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
                           onClick={(e) => handleDelete(e, item.id)}
                           title="Delete session"
                         >
