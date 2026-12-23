@@ -158,6 +158,28 @@ export interface ChatRouteMeta {
   matched_symbols: number;
 }
 
+export interface ChangedFileEntry {
+  path: string;
+  status: string;
+}
+
+export interface ImpactedModule {
+  file: string;
+  reason: string;
+}
+
+export interface BlastRadiusReport {
+  session_id: number;
+  repo_name: string;
+  diff_source: 'working_tree' | 'last_commit' | 'graph_snapshot' | string;
+  changed_files: ChangedFileEntry[];
+  impacted_modules: ImpactedModule[];
+  license_spdx: string;
+  license_risk: 'Permissive' | 'Copyleft' | 'Unknown' | string;
+  license_note: string;
+  secret_warnings_in_diff: number;
+}
+
 interface RustAnalysisPayload {
   session_id: number;
   repo_name: string;
@@ -582,6 +604,14 @@ export class ApiService {
   ): Promise<{ outgoing: Array<{ from_file: string; to_module: string }>; incoming: Array<{ from_file: string; to_module: string }> }> {
     if (!isTauriRuntime()) return { outgoing: [], incoming: [] };
     return await tauriInvoke('cmd_get_symbol_neighbors', { sessionId, target });
+  }
+
+  /**
+   * Compute offline git diff blast-radius & SPDX license risk report for a session
+   */
+  static async computeBlastRadius(sessionId: number): Promise<BlastRadiusReport | null> {
+    if (!isTauriRuntime()) return null;
+    return await tauriInvoke<BlastRadiusReport>('cmd_compute_blast_radius', { sessionId });
   }
 
   /**
