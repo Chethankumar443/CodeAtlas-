@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   ArrowUpIcon,
   SyncIcon,
@@ -9,14 +9,24 @@ import {
   CheckIcon,
   FileDirectoryIcon,
   SquareIcon,
+  CodeIcon,
+  CopyIcon,
 } from '@primer/octicons-react';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import {
   Popover,
   PopoverTrigger,
   PopoverPopup,
 } from '@/components/ui/popover';
+import {
+  Sheet,
+  SheetPopup,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+} from '@/components/ui/sheet';
 import {
   Composer,
   ComposerInput,
@@ -28,7 +38,8 @@ import {
 } from '@/components/ui/composer';
 import { AgentThinking, type ThinkingStep } from '@/components/ui/agent-thinking';
 import { AgentStudioAvatar, type AgentAvatarState } from '@/components/ui/agent-avatar';
-import { ApiService } from '../../lib/api';
+import { ApiService, type ChatRouteMeta, type FileSlice } from '../../lib/api';
+import { parseCitations, predictQueryRoute } from '../../lib/copilot-utils';
 import type { ChatMessage, SessionHistoryItem } from '../../types';
 
 interface ChatCopilotProps {
@@ -39,10 +50,14 @@ interface ChatCopilotProps {
   onDropOrPickFolder?: (folderPath: string) => void;
 }
 
+interface RichChatMessage extends ChatMessage {
+  routeMeta?: ChatRouteMeta;
+}
+
 const STARTERS = [
+  'List symbols in this repository (Tier 0 · 0 tokens)',
   'Summarize the core architecture and entry points.',
   'Identify security boundaries, secret risks, and external dependencies.',
-  'Outline a clean incremental plan to port this codebase to Rust.',
 ];
 
 function toComposerValue(text: string): ComposerValue {
@@ -64,18 +79,29 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
   onSelectSession,
   onDropOrPickFolder,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<RichChatMessage[]>([]);
   const [composerValue, setComposerValue] = useState<ComposerValue>([]);
   const [loading, setLoading] = useState(false);
   const [streamingText, setStreamingText] = useState('');
+  const [activeRouteMeta, setActiveRouteMeta] = useState<ChatRouteMeta | null>(null);
   const [thinkingStage, setThinkingStage] = useState(0);
   const [lastError, setLastError] = useState(false);
   const [repoList, setRepoList] = useState<SessionHistoryItem[]>([]);
   const [repoPickerOpen, setRepoPickerOpen] = useState(false);
   const [selectedSessionId, setSelectedSessionId] = useState<number | undefined>(sessionId);
   const [selectedRepoLabel, setSelectedRepoLabel] = useState<string>(activeRepoName || '');
+
+  // Milestone 2: Citation code-preview Sheet state
+  const [citationOpen, setCitationOpen] = useState(false);
+  const [citationLoading, setCitationLoading] = useState(false);
+  const [citationError, setCitationError] = useState<string | null>(null);
+  const [citationSlice, setCitationSlice] = useState<FileSlice | null>(null);
+  const [citationTarget, setCitationTarget] = useState<{ filePath: string; line: number } | null>(null);
+  const [copiedSlice, setCopiedSlice] = useState(false);
+
   const bottomRef = useRef<HTMLDivElement>(null);
   const streamingRef = useRef('');
+  const routeMetaRef = useRef<ChatRouteMeta | null>(null);
 
   useEffect(() => {
     if (sessionId !== undefined) setSelectedSessionId(sessionId);
@@ -126,7 +152,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
     return () => clearTimeout(t);
   }, [loading]);
 
-  // Listen for live streamed tokens from Rust cmd_chat_stream
+  // Listen for live streamed tokens & route metadata from Rust cmd_chat_stream
   useEffect(() => {
     const onChunk = (e: Event) => {
       const delta = (e as CustomEvent<string>).detail;
@@ -135,9 +161,32 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
         setStreamingText(streamingRef.current);
       }
     };
+    const onMeta = (e: Event) => {
+      const meta = (e as CustomEvent<ChatRouteMeta>).detail;
+      if (meta && typeof meta.tier === 'number') {
+        routeMetaRef.current = meta;
+        setActiveRouteMeta(meta);
+      }
+    };
     window.addEventListener('gris:chat-chunk', onChunk);
-    return () => window.removeEventListener('gris:chat-chunk', onChunk);
+    window.addEventListener('gris:chat-meta', onMeta);
+    return () => {
+      window.removeEventListener('gris:chat-chunk', onChunk);
+      window.removeEventListener('gris:chat-meta', onMeta);
+    };
   }, []);
+
+  // Esc cancels active streaming
+  useEffect(() => {
+    if (!loading) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        ApiService.stopChatStream().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [loading]);
 
   const handleStop = async () => {
     await ApiService.stopChatStream().catch(() => {});
@@ -153,12 +202,43 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
     } catch {}
   };
 
+  const openCitationPreview = async (filePath: string, line: number) => {
+    setCitationTarget({ filePath, line });
+    setCitationOpen(true);
+    setCitationError(null);
+    setCitationSlice(null);
+    setCopiedSlice(false);
+    if (!selectedSessionId) {
+      setCitationError('Select an indexed repository first to preview local code slices.');
+      return;
+    }
+    setCitationLoading(true);
+    try {
+      const slice = await ApiService.getFileSlice(selectedSessionId, filePath, line, 20);
+      setCitationSlice(slice);
+    } catch (err: unknown) {
+      setCitationError(extractErrorMessage(err));
+    } finally {
+      setCitationLoading(false);
+    }
+  };
+
+  const handleCopySlice = async () => {
+    if (!citationSlice) return;
+    const raw = citationSlice.lines.map((l) => `${l.line_number}: ${l.text}`).join('\n');
+    try {
+      await navigator.clipboard.writeText(raw);
+      setCopiedSlice(true);
+      setTimeout(() => setCopiedSlice(false), 1800);
+    } catch {}
+  };
+
   const sendMessage = async (text?: string) => {
     const content = (text ?? getComposerText(composerValue)).trim();
     if (!content || loading) return;
 
     const priorHistory = [...messages];
-    const userMsg: ChatMessage = {
+    const userMsg: RichChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
       content,
@@ -169,7 +249,9 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
     setLoading(true);
     setLastError(false);
     streamingRef.current = '';
+    routeMetaRef.current = null;
     setStreamingText('');
+    setActiveRouteMeta(null);
 
     try {
       const fullReply = await ApiService.streamChatMessage(
@@ -185,6 +267,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
           role: 'assistant',
           content: finalContent,
           timestamp: new Date().toISOString(),
+          routeMeta: routeMetaRef.current ?? undefined,
         },
       ]);
     } catch (err: unknown) {
@@ -207,6 +290,33 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
     }
   };
 
+  const renderMessageContent = (content: string, isUser: boolean) => {
+    if (isUser) return content;
+    const segments = parseCitations(content);
+    return segments.map((seg, i) => {
+      if (seg.type === 'text') {
+        return <React.Fragment key={i}>{seg.text}</React.Fragment>;
+      }
+      return (
+        <button
+          key={i}
+          type="button"
+          onClick={() => openCitationPreview(seg.filePath, seg.line)}
+          title={`Preview ${seg.filePath} around line ${seg.line}`}
+          className="mx-0.5 inline-flex items-center gap-1 rounded border border-border bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-accent cursor-pointer align-baseline"
+        >
+          <CodeIcon size={11} className="shrink-0 text-muted-foreground" />
+          <span>
+            {seg.filePath}:{seg.line}
+          </span>
+        </button>
+      );
+    });
+  };
+
+  const draftText = getComposerText(composerValue);
+  const preSendEstimate = useMemo(() => predictQueryRoute(draftText), [draftText]);
+
   const avatarState: AgentAvatarState = loading
     ? streamingText
       ? 'streaming'
@@ -218,12 +328,12 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
   const copilotSteps: ThinkingStep[] = [
     {
       label: selectedSessionId
-        ? `Loading blueprint context (${selectedRepoLabel || `session #${selectedSessionId}`})`
+        ? `Routing query over local graph (${selectedRepoLabel || `session #${selectedSessionId}`})`
         : 'Preparing repository context',
       status: thinkingStage > 0 ? 'complete' : 'active',
     },
     {
-      label: 'Streaming technical response',
+      label: 'Streaming grounded response',
       status: thinkingStage > 0 ? 'active' : 'pending',
     },
   ];
@@ -264,10 +374,10 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                 <AgentStudioAvatar state={avatarState} size="md" />
                 <div>
                   <h3 className="text-[15px] font-medium text-foreground">
-                    Ask GRIS Agent Studio
+                    Ask CodeAtlas Copilot
                   </h3>
                   <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-                    Select any indexed repository below (or drop a local folder) to ground answers in its redacted blueprint.
+                    Structural queries run locally at 0 tokens; deeper questions pull surgical code slices with clickable file:line citations.
                   </p>
                 </div>
               </div>
@@ -277,7 +387,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                   <button
                     key={prompt}
                     type="button"
-                    onClick={() => sendMessage(prompt)}
+                    onClick={() => sendMessage(prompt.replace(' (Tier 0 · 0 tokens)', ''))}
                     className="group flex w-full items-center justify-between gap-4 px-3.5 py-2.5 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground cursor-pointer"
                   >
                     <span>{prompt}</span>
@@ -298,14 +408,22 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                     <div className="py-4 gris-rise">
                       <div className="mb-1.5 flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
                         {!isUser && <AgentStudioAvatar state="idle" size="sm" />}
-                        <span>{isUser ? 'You' : 'GRIS Agent'}</span>
+                        <span>{isUser ? 'You' : 'CodeAtlas Agent'}</span>
+                        {!isUser && msg.routeMeta && (
+                          <Badge
+                            variant={msg.routeMeta.tier === 0 ? 'success' : 'secondary'}
+                            className="font-mono text-[10px] normal-case tracking-normal px-1.5 py-0"
+                          >
+                            {msg.routeMeta.tier_label}
+                          </Badge>
+                        )}
                       </div>
                       <div
                         className={`text-[13px] leading-[1.65] whitespace-pre-wrap ${
                           isUser ? 'text-foreground font-medium' : 'text-foreground/90 pl-8'
                         }`}
                       >
-                        {msg.content}
+                        {renderMessageContent(msg.content, isUser)}
                       </div>
                     </div>
                     {idx < messages.length - 1 && <Separator />}
@@ -321,10 +439,15 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                       <div className="gris-rise">
                         <div className="mb-1.5 flex items-center gap-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
                           <AgentStudioAvatar state="streaming" size="sm" />
-                          <span>GRIS Agent · streaming</span>
+                          <span>CodeAtlas Agent · streaming</span>
+                          {activeRouteMeta && (
+                            <Badge variant="secondary" className="font-mono text-[10px] normal-case tracking-normal px-1.5 py-0">
+                              {activeRouteMeta.tier_label}
+                            </Badge>
+                          )}
                         </div>
                         <div className="pl-8 text-[13px] leading-[1.65] whitespace-pre-wrap text-foreground/90">
-                          {streamingText}
+                          {renderMessageContent(streamingText, false)}
                           <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-foreground/70 align-middle" />
                         </div>
                       </div>
@@ -332,8 +455,8 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                       <AgentThinking
                         label={
                           thinkingStage === 0
-                            ? 'Reading repository blueprint…'
-                            : 'Reasoning over codebase architecture…'
+                            ? 'Querying local SQLite Code Graph…'
+                            : 'Reasoning over matched code slices…'
                         }
                         state={thinkingStage === 0 ? 'searching' : 'composing'}
                         steps={copilotSteps}
@@ -348,7 +471,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
         </div>
       </div>
 
-      {/* Official coss UI Composer with History Repository Picker + Stop Button */}
+      {/* Official coss UI Composer with History Repo Picker + Pre-Send Token Meter + Stop Button */}
       <div className="px-6 pb-5 pt-2">
         <div className="mx-auto max-w-[740px]">
           <Composer
@@ -365,7 +488,7 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
               aria-label="Ask about this repository"
               placeholder={
                 selectedRepoLabel
-                  ? `Ask about ${selectedRepoLabel} architecture, modules, or trade-offs…`
+                  ? `Ask about ${selectedRepoLabel} (try "list symbols" or "who imports config.rs")…`
                   : 'Select a repository below or ask about architecture, modules, or trade-offs…'
               }
               render={<textarea rows={2} />}
@@ -446,6 +569,14 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
               </ComposerActionGroup>
 
               <ComposerActionGroup align="end">
+                <Badge
+                  variant={preSendEstimate.tier === 0 ? 'success' : 'outline'}
+                  className="hidden sm:inline-flex font-mono text-[10px] tabular-nums"
+                  title="Predicted 3-Tier Query Router path and token cost before sending"
+                >
+                  {preSendEstimate.label}
+                </Badge>
+
                 {loading ? (
                   <Button
                     type="button"
@@ -475,6 +606,66 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
           </Composer>
         </div>
       </div>
+
+      {/* Milestone 2: Clickable file:line Code Preview Sheet */}
+      <Sheet open={citationOpen} onOpenChange={setCitationOpen}>
+        <SheetPopup side="right" className="max-w-xl p-0">
+          <SheetHeader className="border-b border-border px-5 py-4 pr-12">
+            <SheetTitle className="font-mono text-[13px] truncate">
+              {citationTarget ? `${citationTarget.filePath}:${citationTarget.line}` : 'Code slice'}
+            </SheetTitle>
+            <SheetDescription className="text-[12px]">
+              {citationSlice
+                ? `Lines ${citationSlice.start_line}–${citationSlice.end_line} of ${citationSlice.total_lines} (redacted local graph cache)`
+                : 'Local SQLite Code Graph preview'}
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="flex items-center justify-between border-b border-border bg-muted/30 px-5 py-2">
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {selectedRepoLabel || `Session #${selectedSessionId ?? '—'}`}
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!citationSlice}
+              onClick={handleCopySlice}
+            >
+              {copiedSlice ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+              <span>{copiedSlice ? 'Copied' : 'Copy slice'}</span>
+            </Button>
+          </div>
+
+          <div className="flex-1 overflow-auto p-4 font-mono text-[11.5px] leading-relaxed">
+            {citationLoading ? (
+              <div className="py-10 text-center text-muted-foreground">Loading local code slice…</div>
+            ) : citationError ? (
+              <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-[12px] text-destructive">
+                {citationError}
+              </div>
+            ) : citationSlice ? (
+              <div className="rounded-lg border border-border bg-card overflow-hidden">
+                {citationSlice.lines.map((ln) => {
+                  const isTarget = ln.line_number === citationSlice.highlight_line;
+                  return (
+                    <div
+                      key={ln.line_number}
+                      className={`flex gap-3 px-3 py-0.5 ${
+                        isTarget ? 'bg-amber-500/15 text-foreground font-medium' : 'text-muted-foreground'
+                      }`}
+                    >
+                      <span className="w-10 shrink-0 select-none text-right opacity-55 tabular-nums">
+                        {ln.line_number}
+                      </span>
+                      <span className="whitespace-pre text-foreground/90">{ln.text || ' '}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        </SheetPopup>
+      </Sheet>
     </div>
   );
 };
