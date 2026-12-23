@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { ApiService, isTauriRuntime, tauriInvoke } from '@/lib/api';
+import { UpdateNotifier } from './UpdateNotifier';
 
 interface TopbarProps {
   activeTab: string;
@@ -168,8 +169,9 @@ export const Topbar: React.FC<TopbarProps> = ({
         )}
       </div>
 
-      {/* Right: Runtime Telemetry Pill, Theme Toggle & Native Window Controls */}
+      {/* Right: Update Notifier, Runtime Telemetry Pill, Theme Toggle & Native Window Controls */}
       <div className="gris-no-drag flex items-center gap-1.5">
+        <UpdateNotifier />
         <Popover>
           <PopoverTrigger
             className="hidden sm:inline-flex h-6.5 items-center gap-1.5 rounded-full border border-border/80 bg-muted/40 px-2.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring"

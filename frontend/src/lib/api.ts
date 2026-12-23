@@ -177,6 +177,17 @@ export interface StoredChatMessage {
   created_at: string;
 }
 
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  asset_name?: string | null;
+  asset_download_url?: string | null;
+  published_at?: string | null;
+}
+
 export interface ChangedFileEntry {
   path: string;
   status: string;
@@ -735,6 +746,32 @@ export class ApiService {
     if (isTauriRuntime()) {
       await tauriInvoke<void>('cmd_delete_chat_thread', { threadId });
     }
+  }
+
+  /**
+   * Check GitHub Releases for a newer version of CodeAtlas
+   */
+  static async checkForUpdate(): Promise<UpdateInfo> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<UpdateInfo>('cmd_check_for_update');
+    }
+    return {
+      current_version: '2.1.0',
+      latest_version: '2.1.0',
+      update_available: false,
+      release_url: '',
+      release_notes: '',
+    };
+  }
+
+  /**
+   * Download and launch the platform installer while preserving local SQLite data and API keys
+   */
+  static async installUpdate(downloadUrl: string, assetName: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return await tauriInvoke<string>('cmd_install_update', { downloadUrl, assetName });
+    }
+    throw new Error('In-app updates are only available in the CodeAtlas desktop app.');
   }
 
   /**
