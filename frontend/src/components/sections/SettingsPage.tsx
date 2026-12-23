@@ -247,33 +247,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ theme, onToggleTheme
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-background px-8 py-8 gris-rise">
+    <div className="flex-1 overflow-y-auto bg-background px-8 py-6 gris-rise">
       <div className="mx-auto flex max-w-[680px] flex-col gap-7">
-        {/* Header */}
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-foreground">
-              Settings
-            </h1>
-            <p className="mt-0.5 text-[12.5px] text-muted-foreground">
-              Paste an API key to auto-detect the provider, filter free models, and manage local storage.
-            </p>
-          </div>
-
-          <Button variant="outline" size="xs" onClick={onToggleTheme}>
-            {theme === 'light' ? <MoonIcon size={12} /> : <SunIcon size={12} />}
-            <span>{theme === 'light' ? 'Dark' : 'Light'}</span>
-          </Button>
-        </div>
-
         {deletedNotice && (
           <Alert variant="error">
             <AlertIcon size={14} />
             <AlertDescription>All local SQLite sessions have been cleared.</AlertDescription>
           </Alert>
         )}
-
-        <Separator />
 
         {/* 1. API Key & Provider */}
         <section className="flex flex-col gap-4">

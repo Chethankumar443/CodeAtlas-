@@ -93,43 +93,39 @@ export const HistoryTimeline: React.FC<HistoryTimelineProps> = ({ onSelectHistor
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3">
-        <div className="flex items-baseline gap-2.5">
-          <h2 className="text-[14px] font-semibold tracking-tight text-foreground">History</h2>
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            {filtered.length} {filtered.length === 1 ? 'session' : 'sessions'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <div className="relative w-[220px]">
-            <SearchIcon
-              size={13}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter repositories…"
-              size="sm"
-              className="pl-7.5"
-            />
-          </div>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            onClick={() => loadHistory(query)}
-            title="Refresh"
-          >
-            <SyncIcon size={13} className={loading ? 'animate-spin' : ''} />
-          </Button>
-        </div>
-      </div>
-
       {/* Table */}
       <div className="flex-1 overflow-y-auto px-6 py-5 gris-rise">
-        <div className="mx-auto max-w-[960px]">
+        <div className="mx-auto flex max-w-[960px] flex-col gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
+              {filtered.length} {filtered.length === 1 ? 'indexed session' : 'indexed sessions'}
+            </span>
+
+            <div className="flex items-center gap-1.5">
+              <div className="relative w-[220px]">
+                <SearchIcon
+                  size={13}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Filter repositories…"
+                  size="sm"
+                  className="pl-7.5"
+                />
+              </div>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={() => loadHistory(query)}
+                title="Refresh"
+              >
+                <SyncIcon size={13} className={loading ? 'animate-spin' : ''} />
+              </Button>
+            </div>
+          </div>
+
           <div className="overflow-hidden rounded-lg border border-border bg-card">
             {loading ? (
               <div className="flex items-center justify-center py-16">

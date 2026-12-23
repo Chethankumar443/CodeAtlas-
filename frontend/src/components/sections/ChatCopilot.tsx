@@ -327,31 +327,6 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-background">
-      {/* Minimal Header with Agent Studio Avatar */}
-      <div className="flex items-center justify-between border-b border-border px-6 py-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <AgentStudioAvatar state={avatarState} size="sm" />
-          <div className="flex items-baseline gap-2 min-w-0">
-            <h2 className="text-[14px] font-semibold tracking-tight text-foreground">Copilot</h2>
-            {selectedRepoLabel ? (
-              <span className="truncate font-mono text-[11px] text-muted-foreground">
-                {selectedRepoLabel}
-              </span>
-            ) : selectedSessionId ? (
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                session #{selectedSessionId}
-              </span>
-            ) : null}
-          </div>
-        </div>
-        {messages.length > 0 && (
-          <Button variant="ghost" size="xs" onClick={() => setMessages([])} disabled={loading}>
-            <SyncIcon size={12} />
-            <span>Clear</span>
-          </Button>
-        )}
-      </div>
-
       {/* Editorial Transcript */}
       <div className="flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto flex max-w-[780px] flex-col">
@@ -583,6 +558,19 @@ export const ChatCopilot: React.FC<ChatCopilotProps> = ({
                     </Button>
                   </PopoverPopup>
                 </Popover>
+                {messages.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setMessages([])}
+                    disabled={loading}
+                    title="Clear conversation"
+                  >
+                    <SyncIcon size={12} />
+                    <span>Clear</span>
+                  </Button>
+                )}
               </ComposerActionGroup>
 
               <ComposerActionGroup align="end">
