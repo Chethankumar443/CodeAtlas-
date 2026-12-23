@@ -3089,18 +3089,56 @@ pub fn run(resume: Option<&str>) -> Result<(), String> {
         }
     };
 
+    print_exit_banner(&session_key, &repo, synced, app.theme.no_color);
+
+    Ok(())
+}
+
+fn print_exit_banner(session_key: &str, repo: &str, synced: bool, no_color: bool) {
+    let (bold, dim, reset) = if no_color {
+        ("", "", "")
+    } else {
+        ("\x1b[1;97m", "\x1b[90m", "\x1b[0m")
+    };
+
     println!();
-    println!("  CodeAtlas v{VERSION} · session ended");
-    println!("  ────────────────────────────────────────────────────────");
-    println!("  Session Key : {session_key}  [CLI]");
-    println!("  Repository  : {repo}");
-    println!("  Resume CLI  : codeatlas --resume {session_key}");
-    if synced {
-        println!("  Desktop App : synced to Recent chats [CLI]");
+    for row in BANNER {
+        println!("  {bold}{row}{reset}");
     }
     println!();
 
-    Ok(())
+    let inner_w: usize = 68;
+    let title = format!(" Session · v{VERSION} ");
+    let top_fill = "─".repeat(inner_w.saturating_sub(title.chars().count() + 1));
+    let bot_fill = "─".repeat(inner_w);
+
+    let key_val = format!("{session_key}  [CLI]");
+    let repo_val = truncate(repo, inner_w.saturating_sub(14));
+    let resume_val = format!("codeatlas --resume {session_key}");
+    let sync_val = if synced {
+        "synced to Desktop Recent chats [CLI]"
+    } else {
+        "local CLI session"
+    };
+
+    let print_row = |label: &str, value: &str, highlight: bool| {
+        let content_w = inner_w.saturating_sub(14);
+        let val = truncate(value, content_w);
+        let pad = content_w.saturating_sub(val.chars().count());
+        let val_style = if highlight { bold } else { "" };
+        println!(
+            "  {dim}│{reset}  {dim}{label:<10}{reset} {val_style}{val}{reset}{} {dim}│{reset}",
+            " ".repeat(pad)
+        );
+    };
+
+    println!("  {dim}╭─{reset}{bold}{title}{reset}{dim}{top_fill}╮{reset}");
+    print_row("Session", &key_val, true);
+    print_row("Repo", &repo_val, false);
+    print_row("Resume", &resume_val, true);
+    print_row("Sync", sync_val, false);
+    println!("  {dim}╰{bot_fill}╯{reset}");
+    println!();
 }
 
 #[cfg(test)]
