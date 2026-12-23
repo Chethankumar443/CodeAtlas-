@@ -166,6 +166,8 @@ export interface ChatThreadRecord {
   message_count: number;
   created_at: string;
   updated_at: string;
+  source?: 'desktop' | 'cli' | string;
+  thread_key?: string;
 }
 
 export interface StoredChatMessage {

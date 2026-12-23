@@ -38,6 +38,14 @@ pub struct ChatThreadRecord {
     pub message_count: i64,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default = "default_thread_source")]
+    pub source: String,
+    #[serde(default)]
+    pub thread_key: String,
+}
+
+fn default_thread_source() -> String {
+    "desktop".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,7 +124,9 @@ pub fn open_db() -> Result<Connection, String> {
              title TEXT NOT NULL,
              message_count INTEGER DEFAULT 0,
              created_at TEXT NOT NULL,
-             updated_at TEXT NOT NULL
+             updated_at TEXT NOT NULL,
+             source TEXT DEFAULT 'desktop',
+             thread_key TEXT DEFAULT ''
          );
          CREATE INDEX IF NOT EXISTS idx_chat_threads_updated ON chat_threads(updated_at DESC, id DESC);
          CREATE TABLE IF NOT EXISTS chat_messages (
@@ -130,6 +140,8 @@ pub fn open_db() -> Result<Connection, String> {
          CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, id ASC);",
     )
     .map_err(|e| e.to_string())?;
+    let _ = conn.execute("ALTER TABLE chat_threads ADD COLUMN source TEXT DEFAULT 'desktop'", []);
+    let _ = conn.execute("ALTER TABLE chat_threads ADD COLUMN thread_key TEXT DEFAULT ''", []);
     Ok(conn)
 }
 
@@ -280,13 +292,33 @@ pub fn health_stats() -> Result<HealthStats, String> {
     })
 }
 
+fn generate_thread_key() -> String {
+    let raw = uuid::Uuid::new_v4().simple().to_string();
+    format!("ca_{}", &raw[..8])
+}
+
 pub fn create_chat_thread(
     session_id: Option<i64>,
     repo_name: &str,
     title: &str,
 ) -> Result<ChatThreadRecord, String> {
+    create_chat_thread_with_source(session_id, repo_name, title, "desktop")
+}
+
+pub fn create_chat_thread_with_source(
+    session_id: Option<i64>,
+    repo_name: &str,
+    title: &str,
+    source: &str,
+) -> Result<ChatThreadRecord, String> {
     let conn = open_db()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let clean_source = if source.eq_ignore_ascii_case("cli") {
+        "cli".to_string()
+    } else {
+        "desktop".to_string()
+    };
+    let thread_key = generate_thread_key();
     let clean_title = {
         let t = title.trim();
         if t.is_empty() {
@@ -296,9 +328,9 @@ pub fn create_chat_thread(
         }
     };
     conn.execute(
-        "INSERT INTO chat_threads (session_id, repo_name, title, message_count, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 0, ?4, ?4)",
-        params![session_id, repo_name.trim(), clean_title, now],
+        "INSERT INTO chat_threads (session_id, repo_name, title, message_count, created_at, updated_at, source, thread_key)
+         VALUES (?1, ?2, ?3, 0, ?4, ?4, ?5, ?6)",
+        params![session_id, repo_name.trim(), clean_title, now, clean_source, thread_key],
     )
     .map_err(|e| e.to_string())?;
     let id = conn.last_insert_rowid();
@@ -310,14 +342,53 @@ pub fn create_chat_thread(
         message_count: 0,
         created_at: now.clone(),
         updated_at: now,
+        source: clean_source,
+        thread_key,
     })
+}
+
+pub fn find_chat_thread_by_key_or_id(key_or_id: &str) -> Result<Option<ChatThreadRecord>, String> {
+    let conn = open_db()?;
+    let needle = key_or_id.trim();
+    if needle.is_empty() {
+        return Ok(None);
+    }
+    let id_opt = needle.strip_prefix("ca_").unwrap_or(needle).parse::<i64>().ok();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, session_id, repo_name, title, message_count, created_at, updated_at,
+                    COALESCE(NULLIF(source, ''), 'desktop'),
+                    CASE WHEN thread_key IS NULL OR thread_key = '' THEN 'ca_' || id ELSE thread_key END
+             FROM chat_threads
+             WHERE thread_key = ?1 OR id = ?2
+             LIMIT 1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query_map(params![needle, id_opt.unwrap_or(-1)], |row| {
+            Ok(ChatThreadRecord {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                repo_name: row.get(2)?,
+                title: row.get(3)?,
+                message_count: row.get(4)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+                source: row.get(7)?,
+                thread_key: row.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.next().and_then(|r| r.ok()))
 }
 
 pub fn list_chat_threads() -> Result<Vec<ChatThreadRecord>, String> {
     let conn = open_db()?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, session_id, repo_name, title, message_count, created_at, updated_at
+            "SELECT id, session_id, repo_name, title, message_count, created_at, updated_at,
+                    COALESCE(NULLIF(source, ''), 'desktop'),
+                    CASE WHEN thread_key IS NULL OR thread_key = '' THEN 'ca_' || id ELSE thread_key END
              FROM chat_threads
              ORDER BY updated_at DESC, id DESC
              LIMIT 100",
@@ -333,6 +404,8 @@ pub fn list_chat_threads() -> Result<Vec<ChatThreadRecord>, String> {
                 message_count: row.get(4)?,
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
+                source: row.get(7)?,
+                thread_key: row.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
