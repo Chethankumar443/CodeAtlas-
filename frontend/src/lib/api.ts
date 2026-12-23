@@ -500,11 +500,11 @@ export class ApiService {
   }
 
   /**
-   * Export session to PDF, Markdown, or AGENTS.md (native offline Rust export inside Tauri)
+   * Export session to PDF, Markdown, AGENTS.md, .cursorrules, or CLAUDE.md (native offline Rust export inside Tauri)
    */
   static async exportPrompt(
     promptId: string,
-    format: 'pdf' | 'markdown' | 'agents_md',
+    format: 'pdf' | 'markdown' | 'agents_md' | 'cursorrules' | 'claude_md',
   ): Promise<{ success: boolean; downloadUrl?: string; path?: string; filename: string }> {
     if (isTauriRuntime()) {
       const result = await tauriInvoke<{

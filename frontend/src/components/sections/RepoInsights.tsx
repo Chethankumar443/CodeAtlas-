@@ -37,7 +37,7 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
   const [loadingPrompt, setLoadingPrompt] = useState(false);
   const [copied, setCopied] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<'pdf' | 'markdown' | 'agents_md' | null>(null);
+  const [exporting, setExporting] = useState<'pdf' | 'markdown' | 'agents_md' | 'cursorrules' | 'claude_md' | null>(null);
 
   useEffect(() => {
     if (!analysis) {
@@ -72,7 +72,7 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
     } catch {}
   };
 
-  const handleExport = async (format: 'pdf' | 'markdown' | 'agents_md') => {
+  const handleExport = async (format: 'pdf' | 'markdown' | 'agents_md' | 'cursorrules' | 'claude_md') => {
     if (!analysis) return;
     const sid = String(analysis.sessionId ?? analysis.id);
     setExporting(format);
@@ -132,10 +132,30 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
             size="xs"
             onClick={() => handleExport('agents_md')}
             disabled={exporting !== null}
-            title="Export ready-to-use AGENTS.md for AI coding agents"
+            title="Export ready-to-use AGENTS.md with Local Redaction Certificate"
           >
             <CodeIcon size={12} />
             <span>{exporting === 'agents_md' ? 'Exporting…' : 'AGENTS.md'}</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => handleExport('cursorrules')}
+            disabled={exporting !== null}
+            title="Export .cursorrules preset for Cursor IDE"
+          >
+            <CodeIcon size={12} />
+            <span>{exporting === 'cursorrules' ? 'Exporting…' : '.cursorrules'}</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => handleExport('claude_md')}
+            disabled={exporting !== null}
+            title="Export CLAUDE.md preset for Claude Code"
+          >
+            <CodeIcon size={12} />
+            <span>{exporting === 'claude_md' ? 'Exporting…' : 'CLAUDE.md'}</span>
           </Button>
           <Button
             variant="outline"

@@ -4,6 +4,7 @@ mod config;
 mod database;
 mod export;
 mod llm;
+pub mod mcp;
 mod secrets;
 
 use config::{
@@ -700,6 +701,10 @@ async fn cmd_chat_stream(
 fn cmd_export_prompt(id: i64, format: String) -> Result<export::ExportResult, String> {
     let session = get_session(id)?.ok_or_else(|| format!("Session {id} not found"))?;
     export::export_session(&session, &format)
+}
+
+pub fn run_mcp_server() {
+    mcp::run_stdio_mcp_server();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
