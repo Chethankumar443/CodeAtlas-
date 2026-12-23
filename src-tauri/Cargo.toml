@@ -4,12 +4,21 @@ version = "2.1.0"
 description = "CodeAtlas — Local-First Code Graph Desktop Workbench, CLI & MCP Server"
 authors = ["Chethan Kumar Jagadish Ulavi"]
 edition = "2021"
+default-run = "codeatlas-desktop"
 
 [workspace]
 
 [lib]
 name = "codeatlas_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "codeatlas-desktop"
+path = "src/main.rs"
+
+[[bin]]
+name = "codeatlas"
+path = "src/bin/codeatlas.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
