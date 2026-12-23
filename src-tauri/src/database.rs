@@ -54,7 +54,33 @@ pub fn open_db() -> Result<Connection, String> {
          );
          CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
              repo_name, language, generated_prompt, content='session_records', content_rowid='id'
-         );",
+         );
+         CREATE TABLE IF NOT EXISTS graph_files (
+             session_id INTEGER NOT NULL,
+             file_path TEXT NOT NULL,
+             language TEXT DEFAULT 'Unknown',
+             content TEXT NOT NULL,
+             PRIMARY KEY (session_id, file_path)
+         );
+         CREATE TABLE IF NOT EXISTS graph_symbols (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             session_id INTEGER NOT NULL,
+             file_path TEXT NOT NULL,
+             name TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             line INTEGER NOT NULL,
+             signature TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_graph_symbols_session ON graph_symbols(session_id, name);
+         CREATE VIRTUAL TABLE IF NOT EXISTS graph_symbols_fts USING fts5(
+             session_id UNINDEXED, file_path, name, kind, signature
+         );
+         CREATE TABLE IF NOT EXISTS graph_edges (
+             session_id INTEGER NOT NULL,
+             from_file TEXT NOT NULL,
+             to_module TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_graph_edges_session ON graph_edges(session_id, from_file);",
     )
     .map_err(|e| e.to_string())?;
     Ok(conn)
@@ -172,6 +198,9 @@ pub fn get_session(id: i64) -> Result<Option<SessionRecord>, String> {
 
 pub fn delete_session(id: i64) -> Result<(), String> {
     let conn = open_db()?;
+    let _ = conn.execute("DELETE FROM graph_files WHERE session_id = ?1", params![id]);
+    let _ = conn.execute("DELETE FROM graph_symbols WHERE session_id = ?1", params![id]);
+    let _ = conn.execute("DELETE FROM graph_edges WHERE session_id = ?1", params![id]);
     conn.execute("DELETE FROM session_records WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     Ok(())

@@ -1,3 +1,4 @@
+use crate::code_graph::IndexedFile;
 use crate::secrets::{scrub_secrets_with_lines, RedactionItem};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -33,6 +34,7 @@ pub struct RepoSummary {
     pub estimated_tokens: usize,
     pub file_tree: Vec<String>,
     pub digest: String,
+    pub indexed_files: Vec<IndexedFile>,
 }
 
 fn detect_language(path: &str) -> Option<&'static str> {
@@ -243,6 +245,7 @@ pub async fn download_and_analyze(
     let mut digest_chars = 0usize;
     let mut redactions: Vec<RedactionItem> = Vec::new();
     let mut dependencies: Vec<DependencyItem> = Vec::new();
+    let mut indexed_files: Vec<IndexedFile> = Vec::new();
     let mut total_lines = 0i64;
     let mut secret_warnings = 0i64;
     let mut file_count = 0i64;
@@ -274,7 +277,8 @@ pub async fn download_and_analyze(
             file_tree.push(rel.to_string());
         }
 
-        if let Some(lang) = detect_language(rel) {
+        let detected_lang = detect_language(rel);
+        if let Some(lang) = detected_lang {
             *lang_counts.entry(lang.to_string()).or_insert(0) += 1;
         }
 
@@ -290,12 +294,22 @@ pub async fn download_and_analyze(
                     redactions.append(&mut items);
                 }
 
+                if indexed_files.len() < 350 && scrubbed.len() <= 60_000 {
+                    if let Some(lang) = detected_lang {
+                        indexed_files.push(IndexedFile {
+                            path: rel.to_string(),
+                            language: lang.to_string(),
+                            content: scrubbed.clone(),
+                        });
+                    }
+                }
+
                 let is_manifest = rel.ends_with("Cargo.toml")
                     || rel.ends_with("package.json")
                     || rel.ends_with("pyproject.toml")
                     || rel.ends_with("go.mod")
                     || rel.ends_with("README.md");
-                if (is_manifest || detect_language(rel).is_some()) && digest_chars < max_digest_chars {
+                if (is_manifest || detected_lang.is_some()) && digest_chars < max_digest_chars {
                     let per_file_cap = if is_manifest { 2400 } else { 1400 };
                     let remaining = max_digest_chars.saturating_sub(digest_chars);
                     let take_chars = per_file_cap.min(remaining);
@@ -341,6 +355,7 @@ pub async fn download_and_analyze(
         estimated_tokens,
         file_tree,
         digest,
+        indexed_files,
     })
 }
 
@@ -407,6 +422,7 @@ pub fn analyze_local_directory(dir_path: &str, token_budget: usize) -> Result<Re
     let mut digest_chars = 0usize;
     let mut redactions: Vec<RedactionItem> = Vec::new();
     let mut dependencies: Vec<DependencyItem> = Vec::new();
+    let mut indexed_files: Vec<IndexedFile> = Vec::new();
     let mut total_lines = 0i64;
     let mut secret_warnings = 0i64;
     let mut file_count = 0i64;
@@ -445,7 +461,8 @@ pub fn analyze_local_directory(dir_path: &str, token_budget: usize) -> Result<Re
             file_tree.push(rel.clone());
         }
 
-        if let Some(lang) = detect_language(&rel) {
+        let detected_lang = detect_language(&rel);
+        if let Some(lang) = detected_lang {
             *lang_counts.entry(lang.to_string()).or_insert(0) += 1;
         }
 
@@ -461,12 +478,22 @@ pub fn analyze_local_directory(dir_path: &str, token_budget: usize) -> Result<Re
                     redactions.append(&mut items);
                 }
 
+                if indexed_files.len() < 350 && scrubbed.len() <= 60_000 {
+                    if let Some(lang) = detected_lang {
+                        indexed_files.push(IndexedFile {
+                            path: rel.clone(),
+                            language: lang.to_string(),
+                            content: scrubbed.clone(),
+                        });
+                    }
+                }
+
                 let is_manifest = rel.ends_with("Cargo.toml")
                     || rel.ends_with("package.json")
                     || rel.ends_with("pyproject.toml")
                     || rel.ends_with("go.mod")
                     || rel.ends_with("README.md");
-                if (is_manifest || detect_language(&rel).is_some()) && digest_chars < max_digest_chars {
+                if (is_manifest || detected_lang.is_some()) && digest_chars < max_digest_chars {
                     let per_file_cap = if is_manifest { 2400 } else { 1400 };
                     let remaining = max_digest_chars.saturating_sub(digest_chars);
                     let take_chars = per_file_cap.min(remaining);
@@ -516,5 +543,6 @@ pub fn analyze_local_directory(dir_path: &str, token_budget: usize) -> Result<Re
         estimated_tokens,
         file_tree,
         digest,
+        indexed_files,
     })
 }
