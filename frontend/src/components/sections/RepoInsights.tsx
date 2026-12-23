@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CopyIcon,
   CheckIcon,
@@ -10,14 +10,22 @@ import {
   ShieldCheckIcon,
   PackageIcon,
   CodeIcon,
+  SyncIcon,
+  AlertIcon,
 } from '@primer/octicons-react';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsList, TabsTab, TabsPanel } from '@/components/ui/tabs';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Progress } from '@/components/ui/progress';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import { AgentThinking } from '@/components/ui/agent-thinking';
-import { ApiService, type DependencyItem, type RedactionItem } from '../../lib/api';
+import {
+  ApiService,
+  type BlastRadiusReport,
+  type DependencyItem,
+  type RedactionItem,
+} from '../../lib/api';
 import type { RepositoryAnalysis } from '../../types';
 
 interface RepoInsightsProps {
@@ -32,23 +40,55 @@ function formatRepoSlug(owner?: string, name?: string): string {
   return owner ? `${owner}/${n}` : n;
 }
 
+function classifyLicenseBadge(spdx?: string): { risk: 'Permissive' | 'Copyleft' | 'Unknown'; variant: 'success' | 'warning' | 'secondary' } {
+  const upper = (spdx || '').trim().toUpperCase();
+  if (!upper || upper === 'UNKNOWN' || upper === 'NONE' || upper === 'NOASSERTION') {
+    return { risk: 'Unknown', variant: 'secondary' };
+  }
+  if (['AGPL', 'GPL', 'LGPL', 'MPL', 'EUPL', 'SSPL', 'CC-BY-SA', 'CDDL', 'EPL'].some((m) => upper.includes(m))) {
+    return { risk: 'Copyleft', variant: 'warning' };
+  }
+  if (['MIT', 'APACHE', 'BSD', 'ISC', 'UNLICENSE', '0BSD', 'ZLIB', 'CC0'].some((m) => upper.includes(m))) {
+    return { risk: 'Permissive', variant: 'success' };
+  }
+  return { risk: 'Unknown', variant: 'secondary' };
+}
+
 export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChatWithPrompt }) => {
   const [promptText, setPromptText] = useState('');
   const [loadingPrompt, setLoadingPrompt] = useState(false);
   const [copied, setCopied] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exporting, setExporting] = useState<'pdf' | 'markdown' | 'agents_md' | 'cursorrules' | 'claude_md' | null>(null);
+  const [blastReport, setBlastReport] = useState<BlastRadiusReport | null>(null);
+  const [loadingBlast, setLoadingBlast] = useState(false);
+
+  const loadBlastRadius = useCallback(async (sid: number) => {
+    setLoadingBlast(true);
+    try {
+      const report = await ApiService.computeBlastRadius(sid);
+      setBlastReport(report);
+    } catch {
+      setBlastReport(null);
+    } finally {
+      setLoadingBlast(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!analysis) {
       setPromptText('');
+      setBlastReport(null);
       return;
+    }
+    const sid = Number(analysis.sessionId ?? analysis.id);
+    if (Number.isFinite(sid) && sid > 0) {
+      loadBlastRadius(sid);
     }
     if ((analysis as any).recreationPrompt) {
       setPromptText((analysis as any).recreationPrompt);
       return;
     }
-    const sid = analysis.sessionId ?? analysis.id;
     if (!sid) return;
     setLoadingPrompt(true);
     ApiService.getRecreationPrompt(String(sid))
@@ -61,7 +101,7 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
         );
       })
       .finally(() => setLoadingPrompt(false));
-  }, [analysis]);
+  }, [analysis, loadBlastRadius]);
 
   const handleCopy = async () => {
     if (!promptText) return;
@@ -194,7 +234,19 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
         </div>
         <div className="flex items-center gap-2">
           <span className="text-muted-foreground">License</span>
-          <span className="font-medium text-foreground">{analysis.license?.spdxId || 'unknown'}</span>
+          <span className="font-medium text-foreground">
+            {blastReport?.license_spdx || (typeof analysis.license === 'string' ? analysis.license : analysis.license?.spdxId) || 'unknown'}
+          </span>
+          {(() => {
+            const spdx = blastReport?.license_spdx || (typeof analysis.license === 'string' ? analysis.license : analysis.license?.spdxId);
+            const badge = classifyLicenseBadge(spdx);
+            const riskLabel = blastReport?.license_risk || badge.risk;
+            return (
+              <Badge variant={badge.variant} className="px-1.5 py-0 font-mono text-[9.5px]">
+                {riskLabel}
+              </Badge>
+            );
+          })()}
         </div>
         <div className="flex items-center gap-2">
           <span className="text-muted-foreground">Branch</span>
@@ -227,6 +279,9 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
             <div className="flex items-center justify-between gap-2">
               <TabsList variant="underline">
                 <TabsTab value="blueprint">Blueprint</TabsTab>
+                <TabsTab value="blast-radius">
+                  Blast Radius &amp; Risk{blastReport ? ` (${blastReport.impacted_modules.length})` : ''}
+                </TabsTab>
                 <TabsTab value="redactions">
                   Redaction Manifest ({redactions.length})
                 </TabsTab>
@@ -252,6 +307,130 @@ export const RepoInsights: React.FC<RepoInsightsProps> = ({ analysis, onOpenChat
                   <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-5 font-mono text-[12px] leading-[1.65] text-foreground">
                     {promptText || 'No blueprint content available.'}
                   </pre>
+                )}
+              </div>
+            </TabsPanel>
+
+            <TabsPanel value="blast-radius">
+              <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] font-medium text-foreground">Offline Blast-Radius &amp; License Audit</span>
+                    {blastReport && (
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {blastReport.diff_source === 'working_tree'
+                          ? 'Working Tree Diff'
+                          : blastReport.diff_source === 'last_commit'
+                            ? 'Last Commit (HEAD~1..HEAD)'
+                            : 'Graph Snapshot'}
+                      </Badge>
+                    )}
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={loadingBlast}
+                    onClick={() => {
+                      const sid = Number(analysis.sessionId ?? analysis.id);
+                      if (Number.isFinite(sid) && sid > 0) loadBlastRadius(sid);
+                    }}
+                  >
+                    <SyncIcon size={12} className={loadingBlast ? 'animate-spin' : ''} />
+                    <span>{loadingBlast ? 'Scanning…' : 'Refresh diff'}</span>
+                  </Button>
+                </div>
+
+                {loadingBlast && !blastReport ? (
+                  <div className="py-8">
+                    <AgentThinking label="Computing git diff blast radius from SQLite graph…" state="working" compact />
+                  </div>
+                ) : blastReport ? (
+                  <div className="flex flex-col gap-4">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="rounded-md border border-border bg-background/60 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] text-muted-foreground">License Risk</span>
+                          <Badge
+                            variant={classifyLicenseBadge(blastReport.license_spdx).variant}
+                            className="font-mono text-[10px]"
+                          >
+                            {blastReport.license_spdx} · {blastReport.license_risk}
+                          </Badge>
+                        </div>
+                        <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
+                          {blastReport.license_note}
+                        </p>
+                      </div>
+                      <div className="rounded-md border border-border bg-background/60 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] text-muted-foreground">Diff Secret Scan</span>
+                          <Badge
+                            variant={blastReport.secret_warnings_in_diff > 0 ? 'warning' : 'success'}
+                            className="font-mono text-[10px]"
+                          >
+                            {blastReport.secret_warnings_in_diff} findings
+                          </Badge>
+                        </div>
+                        <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
+                          {blastReport.secret_warnings_in_diff > 0
+                            ? 'Potential credential patterns detected in diff — review before pushing.'
+                            : '0 secret patterns matched across local diff lines.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-2 font-mono text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                        Changed Files ({blastReport.changed_files.length})
+                      </div>
+                      {blastReport.changed_files.length === 0 ? (
+                        <p className="text-[12px] text-muted-foreground">
+                          {blastReport.diff_source === 'graph_snapshot'
+                            ? 'Remote GitHub snapshot — analyze a local git repository folder to compute live branch/working-tree diffs.'
+                            : 'Working tree and recent commit have no tracked file changes.'}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-border rounded-md border border-border font-mono text-[11.5px]">
+                          {blastReport.changed_files.map((item, idx) => (
+                            <div key={`${item.path}-${idx}`} className="flex items-center justify-between gap-2 px-3 py-2">
+                              <span className="truncate text-foreground">{item.path}</span>
+                              <Badge variant="outline" className="shrink-0 font-mono text-[9.5px]">
+                                {item.status}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="mb-2 font-mono text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                        Impacted Downstream Modules ({blastReport.impacted_modules.length})
+                      </div>
+                      {blastReport.impacted_modules.length === 0 ? (
+                        <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                          <ShieldCheckIcon size={14} className="text-emerald-500 shrink-0" />
+                          <span>No downstream importers in the local Code Graph are affected by these changes.</span>
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-border rounded-md border border-border font-mono text-[11.5px]">
+                          {blastReport.impacted_modules.map((mod, idx) => (
+                            <div key={`${mod.file}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <AlertIcon size={12} className="text-amber-500 shrink-0" />
+                                <span className="truncate font-medium text-foreground">{mod.file}</span>
+                              </div>
+                              <span className="truncate text-[11px] text-muted-foreground">{mod.reason}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[12px] text-muted-foreground">
+                    Blast-radius diff analysis is available in the desktop runtime.
+                  </p>
                 )}
               </div>
             </TabsPanel>

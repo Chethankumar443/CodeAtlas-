@@ -2,6 +2,7 @@ mod analyzer;
 mod code_graph;
 mod config;
 mod database;
+mod diff_audit;
 mod export;
 mod llm;
 pub mod mcp;
@@ -703,6 +704,11 @@ fn cmd_export_prompt(id: i64, format: String) -> Result<export::ExportResult, St
     export::export_session(&session, &format)
 }
 
+#[tauri::command]
+fn cmd_compute_blast_radius(session_id: i64) -> Result<diff_audit::BlastRadiusReport, String> {
+    diff_audit::compute_blast_radius(session_id)
+}
+
 pub fn run_mcp_server() {
     mcp::run_stdio_mcp_server();
 }
@@ -810,6 +816,7 @@ pub fn run() {
             cmd_chat_stream,
             cmd_stop_chat,
             cmd_export_prompt,
+            cmd_compute_blast_radius,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GRIS Tauri desktop application");
