@@ -231,9 +231,10 @@ console.log('\n[Items 1-5] Cross-Platform Release, Chat History, UX & Install Do
 test('Item 1: .github/workflows/release.yml defines Windows, macOS, and Linux matrix with single publish job', () => {
   const wf = read('.github/workflows/release.yml');
   assert.ok(wf.includes('windows-latest'), 'Missing windows-latest runner');
-  assert.ok(wf.includes('macos-latest'), 'Missing macos-latest runner');
+  assert.ok(wf.includes('macos-15-intel'), 'Missing macos-15-intel runner');
   assert.ok(wf.includes('ubuntu-22.04'), 'Missing ubuntu-22.04 runner');
   assert.ok(wf.includes('publish:'), 'Missing publish job');
+  assert.ok(wf.includes('always() && !cancelled()'), 'Publish job should not skip succeeded artifacts');
   assert.ok(wf.includes('softprops/action-gh-release@v2'), 'Missing gh-release publish step');
 });
 

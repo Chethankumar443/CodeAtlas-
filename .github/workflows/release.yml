@@ -25,7 +25,7 @@ jobs:
               src-tauri/target/release/bundle/msi/*.msi
               src-tauri/target/release/git-reverse-desktop.exe
           - label: macOS
-            os: macos-latest
+            os: macos-15-intel
             bundles: dmg
             artifact_name: codeatlas-macos
             upload_paths: |
@@ -86,7 +86,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,8 +97,10 @@ jobs:
           path: dist-artifacts
           merge-multiple: true
 
-      - name: List release assets
-        run: ls -la dist-artifacts
+      - name: Verify at least one artifact was downloaded
+        run: |
+          ls -la dist-artifacts
+          test "$(ls -A dist-artifacts | wc -l)" -gt 0
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
