@@ -19,19 +19,19 @@
 
 **Windows (PowerShell):**
 ```powershell
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-windows-x64.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "codeatlas-cli-windows-x64.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
 Move-Item "$env:LOCALAPPDATA\CodeAtlas\codeatlas-cli-windows-x64.exe" "$env:LOCALAPPDATA\CodeAtlas\codeatlas.exe" -Force
 ```
 
 **macOS:**
 ```bash
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-macos-x64" --dir /usr/local/bin
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "codeatlas-cli-macos-x64" --dir /usr/local/bin
 mv /usr/local/bin/codeatlas-cli-macos-x64 /usr/local/bin/codeatlas && chmod +x /usr/local/bin/codeatlas
 ```
 
 **Linux:**
 ```bash
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-linux-x64" --dir ~/.local/bin
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "codeatlas-cli-linux-x64" --dir ~/.local/bin
 mv ~/.local/bin/codeatlas-cli-linux-x64 ~/.local/bin/codeatlas && chmod +x ~/.local/bin/codeatlas
 ```
 

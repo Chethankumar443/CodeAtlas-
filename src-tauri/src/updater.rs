@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const REPO_OWNER: &str = "Chethankumar443";
-const REPO_NAME: &str = "codeatlas";
+const REPO_NAME: &str = "CodeAtlas-";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateInfo {

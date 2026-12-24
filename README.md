@@ -41,7 +41,7 @@ Export ready-to-commit `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, or of
 
 ## Installation
 
-Download native platform installers and standalone CLI binaries directly from the **Assets** section of `v2.1.0` on GitHub Releases (`Chethankumar443/codeatlas`), verified against `SHA256SUMS.txt`:
+Download native platform installers and standalone CLI binaries directly from the **Assets** section of `v2.1.0` on GitHub Releases (`Chethankumar443/CodeAtlas-`), verified against `SHA256SUMS.txt`:
 
 | Platform | Desktop Installer | Standalone CLI | Script |
 | :--- | :--- | :--- | :--- |
@@ -54,13 +54,13 @@ Download native platform installers and standalone CLI binaries directly from th
 
 ```powershell
 # CLI only (one-line command)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.ps1" --dir "$env:TEMP" --clobber; & "$env:TEMP\install.ps1"
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "install.ps1" --dir "$env:TEMP" --clobber; & "$env:TEMP\install.ps1"
 
 # CLI + Desktop binary
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.ps1" --dir "$env:TEMP" --clobber; $env:CODEATLAS_DESKTOP="1"; & "$env:TEMP\install.ps1"
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "install.ps1" --dir "$env:TEMP" --clobber; $env:CODEATLAS_DESKTOP="1"; & "$env:TEMP\install.ps1"
 
 # Desktop NSIS setup (.exe)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*setup.exe" --dir "$env:USERPROFILE\Downloads" --clobber
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "*setup.exe" --dir "$env:USERPROFILE\Downloads" --clobber
 ```
 
 > **Windows SmartScreen:** First launch of an unsigned build may show a warning — click **More info → Run anyway**.
@@ -71,10 +71,10 @@ Auto-detects Apple Silicon (`arm64`) vs. Intel (`x64`):
 
 ```bash
 # CLI only (one-line command)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.sh" --dir /tmp --clobber && sh /tmp/install.sh
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "install.sh" --dir /tmp --clobber && sh /tmp/install.sh
 
 # CLI + Desktop (.dmg)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.sh" --dir /tmp --clobber && CODEATLAS_DESKTOP=1 sh /tmp/install.sh
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "install.sh" --dir /tmp --clobber && CODEATLAS_DESKTOP=1 sh /tmp/install.sh
 ```
 
 > **macOS Gatekeeper:** For unsigned builds, run `xattr -dr com.apple.quarantine /Applications/CodeAtlas.app`.
@@ -83,13 +83,13 @@ gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.s
 
 ```bash
 # CLI only (one-line command)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.sh" --dir /tmp --clobber && sh /tmp/install.sh
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "install.sh" --dir /tmp --clobber && sh /tmp/install.sh
 
 # Portable AppImage
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.AppImage" --dir ~/.local/bin && chmod +x ~/.local/bin/*.AppImage
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "*.AppImage" --dir ~/.local/bin && chmod +x ~/.local/bin/*.AppImage
 
 # Debian / Ubuntu (.deb)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.deb" --dir /tmp && sudo dpkg -i /tmp/*.deb
+gh release download v2.1.0 --repo Chethankumar443/CodeAtlas- --pattern "*.deb" --dir /tmp && sudo dpkg -i /tmp/*.deb
 ```
 
 ### npm (Wrapper Status) & Build from Source
@@ -99,7 +99,7 @@ CodeAtlas ships as native Rust + Tauri v2 binaries rather than a pure Node.js pa
 **Prerequisites:** Node.js 22+, Rust toolchain (`rustup`), and platform WebView dependencies (WebView2 on Windows, Xcode CLT on macOS, or `libwebkit2gtk-4.1-dev` on Ubuntu/Debian).
 
 ```powershell
-gh repo clone Chethankumar443/codeatlas
+gh repo clone Chethankumar443/CodeAtlas-
 cd codeatlas
 npm --prefix frontend install
 npm --prefix frontend run build
