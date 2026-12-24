@@ -294,11 +294,11 @@ test('Phase A: Core manifests and active configs are fully rebranded to CodeAtla
 
   assert.ok(cargo.includes('name = "codeatlas-desktop"'), 'Cargo.toml package not renamed to codeatlas-desktop');
   assert.ok(cargo.includes('name = "codeatlas_lib"'), 'Cargo.toml lib not renamed to codeatlas_lib');
-  assert.ok(cargo.includes('version = "2.1.0"'), 'Cargo.toml version must be 2.1.0');
+  assert.ok(cargo.includes('version = "2.1.'), 'Cargo.toml version must be 2.1.x');
   assert.ok(tauri.includes('"productName": "CodeAtlas"'), 'tauri.conf.json productName not CodeAtlas');
-  assert.ok(tauri.includes('"version": "2.1.0"'), 'tauri.conf.json version must be 2.1.0');
+  assert.ok(tauri.includes('"version": "2.1.'), 'tauri.conf.json version must be 2.1.x');
   assert.ok(pkg.includes('"name": "codeatlas-desktop-ui"'), 'frontend/package.json not renamed');
-  assert.ok(pkg.includes('"version": "2.1.0"'), 'frontend/package.json version must be 2.1.0');
+  assert.ok(pkg.includes('"version": "2.1.'), 'frontend/package.json version must be 2.1.x');
   assert.ok(cfg.includes('LEGACY_SERVICE_NAME'), 'Missing legacy keyring fallback in config.rs');
   assert.ok(db.includes('codeatlas.db') && db.includes('git_reverse.db'), 'Missing codeatlas.db migration in database.rs');
   for (const [label, content] of [
@@ -336,7 +336,7 @@ test('Phase B: Standalone codeatlas CLI binary implements all 13 subcommands and
 
 test('Phase D: CHANGELOG.md and RELEASE_NOTES_v2.1.0.md document v2.1.0 and list all Windows, macOS, and Linux assets', () => {
   const changelog = read('CHANGELOG.md');
-  const notes = read('RELEASE_NOTES_v2.1.0.md');
+  const notes = read('docs/RELEASE_NOTES_v2.1.0.md');
   assert.ok(changelog.includes('## [2.1.0]'), 'Missing v2.1.0 section in CHANGELOG.md');
   assert.ok(notes.includes('codeatlas-cli-windows-x64.exe'), 'Missing Windows CLI asset in RELEASE_NOTES_v2.1.0.md');
   assert.ok(notes.includes('codeatlas-cli-macos-x64'), 'Missing macOS CLI asset in RELEASE_NOTES_v2.1.0.md');

@@ -213,6 +213,14 @@ pub async fn download_and_install_update(
             ));
         }
         if lower.ends_with(".exe") {
+            if lower.contains("setup") || lower.contains("installer") {
+                Command::new(&target_path)
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch setup installer: {e}"))?;
+                return Ok(format!(
+                    "Downloaded {safe_name} and launched the setup installer. Your SQLite history, indexed repos, and API keys remain intact."
+                ));
+            }
             let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let pid = std::process::id();
             let script_path = temp_dir.join("apply-update.ps1");

@@ -162,9 +162,10 @@ jobs:
         id: notes
         run: |
           TAG="${GITHUB_REF_NAME}"
-          NOTES_FILE="RELEASE_NOTES_${TAG}.md"
-          if [ -f "$NOTES_FILE" ]; then
-            echo "body_path=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+          if [ -f "docs/RELEASE_NOTES_${TAG}.md" ]; then
+            echo "body_path=docs/RELEASE_NOTES_${TAG}.md" >> "$GITHUB_OUTPUT"
+          elif [ -f "RELEASE_NOTES_${TAG}.md" ]; then
+            echo "body_path=RELEASE_NOTES_${TAG}.md" >> "$GITHUB_OUTPUT"
           else
             echo "body_path=" >> "$GITHUB_OUTPUT"
           fi
