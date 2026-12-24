@@ -6,7 +6,7 @@
 #   CODEATLAS_DESKTOP=1 sh install.sh
 set -eu
 
-REPO="Chethankumar443/codeatlas"
+REPO="Chethankumar443/CodeAtlas-"
 VERSION="${CODEATLAS_VERSION:-v2.1.0}"
 INSTALL_DIR="${CODEATLAS_INSTALL_DIR:-$HOME/.local/bin}"
 

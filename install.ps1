@@ -5,7 +5,7 @@
 #   $env:CODEATLAS_DESKTOP="1"; .\install.ps1
 $ErrorActionPreference = "Stop"
 
-$Repo = "Chethankumar443/codeatlas"
+$Repo = "Chethankumar443/CodeAtlas-"
 $Version = if ($env:CODEATLAS_VERSION) { $env:CODEATLAS_VERSION } else { "v2.1.0" }
 $InstallDir = if ($env:CODEATLAS_INSTALL_DIR) { $env:CODEATLAS_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "CodeAtlas" }
 
