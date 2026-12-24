@@ -365,7 +365,7 @@ test('TUI: Single codeatlas binary embeds Ratatui + Crossterm interactive UI sha
   assert.ok(cli.includes('mod tui;'), 'codeatlas.rs must load tui module');
   assert.ok(cli.includes('"tui" =>') && cli.includes('tui::run('), 'Missing tui subcommand dispatch');
   assert.ok(cli.includes('is_terminal()'), 'Zero-arg CLI should detect TTY before launching TUI');
-  const tui = read('src-tauri/src/bin/tui.rs');
+  const tui = read('src-tauri/src/tui.rs');
   assert.ok(tui.includes('struct TerminalGuard'), 'Missing panic-safe TerminalGuard cleanup');
   assert.ok(tui.includes('mpsc::channel'), 'Missing non-blocking background worker channel');
   for (const fnName of ['draw_banner', 'draw_stream', 'draw_centered_popup', 'draw_composer', 'parse_slash_command', 'parse_at_slice']) {

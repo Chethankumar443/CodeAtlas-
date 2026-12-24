@@ -1,3 +1,4 @@
+#[path = "../tui.rs"]
 mod tui;
 
 use codeatlas_lib::{analyzer, code_graph, config, database, diff_audit, export, mcp, updater};
