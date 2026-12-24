@@ -5,6 +5,7 @@ description = "CodeAtlas — Local-First Code Graph Desktop Workbench, CLI & MCP
 authors = ["Chethan Kumar Jagadish Ulavi"]
 edition = "2021"
 default-run = "codeatlas-desktop"
+autobins = false
 
 [workspace]
 
