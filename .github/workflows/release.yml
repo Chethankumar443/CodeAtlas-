@@ -138,9 +138,11 @@ jobs:
           path: dist-artifacts
           merge-multiple: true
 
-      - name: Fail loudly if zero compiled artifacts were downloaded
+      - name: Flatten downloaded artifacts and verify binaries exist
         run: |
-          ls -la dist-artifacts
+          find dist-artifacts -mindepth 2 -type f -exec mv -f {} dist-artifacts/ \;
+          find dist-artifacts -mindepth 1 -type d -empty -delete
+          ls -lh dist-artifacts
           COMPILED_COUNT=$(find dist-artifacts -maxdepth 1 -type f | wc -l)
           echo "Downloaded compiled assets: ${COMPILED_COUNT}"
           test "$COMPILED_COUNT" -gt 0
