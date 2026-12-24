@@ -41,62 +41,55 @@ Export ready-to-commit `AGENTS.md`, `.cursorrules`, `CLAUDE.md`, Markdown, or of
 
 ## Installation
 
-Download **installer scripts** (`install.ps1` for Windows, `install.sh` for macOS/Linux) or native platform binaries directly from the **Assets** section of `v2.1.0` on GitHub Releases:
+Download native platform installers and standalone CLI binaries directly from the **Assets** section of `v2.1.0` on GitHub Releases (`Chethankumar443/codeatlas`), verified against `SHA256SUMS.txt`:
 
-- **Windows (x64):** `CodeAtlas_2.1.0_x64_en-US.msi`, `codeatlas-desktop.exe`, `codeatlas-cli-windows-x64.exe`, `install.ps1`
-- **macOS (x64 / Rosetta 2):** `CodeAtlas_2.1.0_x64.dmg`, `codeatlas-cli-macos-x64`, `install.sh`
-- **Linux (x64):** `CodeAtlas_2.1.0_amd64.AppImage`, `CodeAtlas_2.1.0_amd64.deb`, `codeatlas-cli-linux-x64`, `install.sh`
+| Platform | Desktop Installer | Standalone CLI | Script |
+| :--- | :--- | :--- | :--- |
+| **Windows (x64)** | `CodeAtlas_2.1.0_x64-setup.exe` (NSIS), `CodeAtlas_2.1.0_x64_en-US.msi`, `codeatlas-desktop.exe` | `codeatlas-cli-windows-x64.exe` | `install.ps1` |
+| **macOS (Apple Silicon)** | `CodeAtlas_2.1.0_aarch64.dmg` | `codeatlas-cli-macos-arm64` | `install.sh` |
+| **macOS (Intel x64)** | `CodeAtlas_2.1.0_x64.dmg` | `codeatlas-cli-macos-x64` | `install.sh` |
+| **Linux (x64)** | `CodeAtlas_2.1.0_amd64.AppImage`, `CodeAtlas_2.1.0_amd64.deb` | `codeatlas-cli-linux-x64` | `install.sh` |
 
 ### Windows (PowerShell)
 
-Download **CodeAtlas Desktop** and the standalone **`codeatlas` CLI** from `v2.1.0` (or run `.\install.ps1` with `$env:CODEATLAS_DESKTOP="1"`):
-
 ```powershell
-# Desktop binary
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-desktop.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
-Start-Process "$env:LOCALAPPDATA\CodeAtlas\codeatlas-desktop.exe"
+# CLI only (one-line command)
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.ps1" --dir "$env:TEMP" --clobber; & "$env:TEMP\install.ps1"
 
-# Standalone CLI (rename to codeatlas.exe and add folder to PATH)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-windows-x64.exe" --dir "$env:LOCALAPPDATA\CodeAtlas" --clobber
-Move-Item "$env:LOCALAPPDATA\CodeAtlas\codeatlas-cli-windows-x64.exe" "$env:LOCALAPPDATA\CodeAtlas\codeatlas.exe" -Force
-& "$env:LOCALAPPDATA\CodeAtlas\codeatlas.exe" --version
+# CLI + Desktop binary
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.ps1" --dir "$env:TEMP" --clobber; $env:CODEATLAS_DESKTOP="1"; & "$env:TEMP\install.ps1"
+
+# Desktop NSIS setup (.exe)
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*setup.exe" --dir "$env:USERPROFILE\Downloads" --clobber
 ```
+
+> **Windows SmartScreen:** First launch of an unsigned build may show a warning — click **More info → Run anyway**.
 
 ### macOS
 
-Download the `.dmg` desktop installer and the standalone `codeatlas` CLI binary:
+Auto-detects Apple Silicon (`arm64`) vs. Intel (`x64`):
 
 ```bash
-# Desktop installer (.dmg)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.dmg" --dir ~/Downloads
-open ~/Downloads/*.dmg
-# If macOS blocks an unsigned community build:
-xattr -dr com.apple.quarantine /Applications/CodeAtlas.app
+# CLI only (one-line command)
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.sh" --dir /tmp --clobber && sh /tmp/install.sh
 
-# Standalone CLI
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-macos-x64" --dir /usr/local/bin
-mv /usr/local/bin/codeatlas-cli-macos-x64 /usr/local/bin/codeatlas
-chmod +x /usr/local/bin/codeatlas
-codeatlas --version
+# CLI + Desktop (.dmg)
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.sh" --dir /tmp --clobber && CODEATLAS_DESKTOP=1 sh /tmp/install.sh
 ```
+
+> **macOS Gatekeeper:** For unsigned builds, run `xattr -dr com.apple.quarantine /Applications/CodeAtlas.app`.
 
 ### Linux (AppImage, `.deb`, and CLI)
 
 ```bash
+# CLI only (one-line command)
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "install.sh" --dir /tmp --clobber && sh /tmp/install.sh
+
 # Portable AppImage
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.AppImage" --dir ~/.local/bin
-chmod +x ~/.local/bin/*.AppImage
-~/.local/bin/*.AppImage
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.AppImage" --dir ~/.local/bin && chmod +x ~/.local/bin/*.AppImage
 
 # Debian / Ubuntu (.deb)
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.deb" --dir /tmp
-sudo dpkg -i /tmp/*.deb
-
-# Standalone CLI
-gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "codeatlas-cli-linux-x64" --dir ~/.local/bin
-mv ~/.local/bin/codeatlas-cli-linux-x64 ~/.local/bin/codeatlas
-chmod +x ~/.local/bin/codeatlas
-codeatlas --version
+gh release download v2.1.0 --repo Chethankumar443/codeatlas --pattern "*.deb" --dir /tmp && sudo dpkg -i /tmp/*.deb
 ```
 
 ### npm (Wrapper Status) & Build from Source

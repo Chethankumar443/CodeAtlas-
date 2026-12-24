@@ -17,29 +17,39 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Windows
+          - label: Windows-x64
             os: windows-latest
-            bundles: msi
-            artifact_name: codeatlas-windows
+            bundles: msi,nsis
+            artifact_name: codeatlas-windows-x64
             cli_src: src-tauri/target/release/codeatlas.exe
             cli_dest: dist-cli/codeatlas-cli-windows-x64.exe
             upload_paths: |
               src-tauri/target/release/bundle/msi/*.msi
+              src-tauri/target/release/bundle/nsis/*.exe
               src-tauri/target/release/codeatlas-desktop.exe
               dist-cli/codeatlas-cli-windows-x64.exe
-          - label: macOS
+          - label: macOS-arm64
+            os: macos-latest
+            bundles: dmg
+            artifact_name: codeatlas-macos-arm64
+            cli_src: src-tauri/target/release/codeatlas
+            cli_dest: dist-cli/codeatlas-cli-macos-arm64
+            upload_paths: |
+              src-tauri/target/release/bundle/dmg/*.dmg
+              dist-cli/codeatlas-cli-macos-arm64
+          - label: macOS-x64
             os: macos-15-intel
             bundles: dmg
-            artifact_name: codeatlas-macos
+            artifact_name: codeatlas-macos-x64
             cli_src: src-tauri/target/release/codeatlas
             cli_dest: dist-cli/codeatlas-cli-macos-x64
             upload_paths: |
               src-tauri/target/release/bundle/dmg/*.dmg
               dist-cli/codeatlas-cli-macos-x64
-          - label: Linux
+          - label: Linux-x64
             os: ubuntu-22.04
             bundles: appimage,deb
-            artifact_name: codeatlas-linux
+            artifact_name: codeatlas-linux-x64
             cli_src: src-tauri/target/release/codeatlas
             cli_dest: dist-cli/codeatlas-cli-linux-x64
             upload_paths: |
@@ -99,7 +109,7 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.upload_paths }}
-          if-no-files-found: warn
+          if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
@@ -118,15 +128,23 @@ jobs:
           path: dist-artifacts
           merge-multiple: true
 
+      - name: Fail loudly if zero compiled artifacts were downloaded
+        run: |
+          ls -la dist-artifacts
+          COMPILED_COUNT=$(find dist-artifacts -maxdepth 1 -type f | wc -l)
+          echo "Downloaded compiled assets: ${COMPILED_COUNT}"
+          test "$COMPILED_COUNT" -gt 0
+
       - name: Include installer scripts in release assets
         run: |
           cp install.sh install.ps1 dist-artifacts/
           chmod +x dist-artifacts/install.sh
 
-      - name: Verify at least one artifact was downloaded
+      - name: Generate SHA-256 checksums
         run: |
-          ls -la dist-artifacts
-          test "$(ls -A dist-artifacts | wc -l)" -gt 0
+          cd dist-artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Resolve release notes file
         id: notes

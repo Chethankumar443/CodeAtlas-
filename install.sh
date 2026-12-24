@@ -19,7 +19,11 @@ fi
 OS="$(uname -s)"
 case "$OS" in
   Darwin)
-    CLI_ASSET="codeatlas-cli-macos-x64"
+    ARCH="$(uname -m)"
+    case "$ARCH" in
+      arm64|aarch64) CLI_ASSET="codeatlas-cli-macos-arm64" ;;
+      *)             CLI_ASSET="codeatlas-cli-macos-x64" ;;
+    esac
     DESKTOP_PATTERN="*.dmg"
     ;;
   Linux)
