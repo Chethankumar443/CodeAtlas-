@@ -25,6 +25,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Chethan Kumar Jagadish Ulavi",
     "targets": ["msi", "nsis"],
     "icon": [
       "icons/32x32.png",

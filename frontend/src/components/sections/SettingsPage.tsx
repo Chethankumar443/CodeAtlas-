@@ -493,6 +493,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ theme, onToggleTheme
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-[13px] font-medium text-foreground">Local MCP Server</span>
+                <Badge variant="outline" className="font-mono text-[10px] uppercase tracking-wider">Beta</Badge>
                 <Badge variant="info" className="font-mono text-[10px]">stdio · read-only</Badge>
               </div>
               <p className="mt-0.5 text-[12px] text-muted-foreground">
