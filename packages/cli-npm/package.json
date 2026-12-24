@@ -1,0 +1,44 @@
+{
+  "name": "codeatlas",
+  "version": "2.1.3",
+  "description": "CodeAtlas CLI & interactive TUI — local-first SQLite Code Graph, 15-rule secret redaction, git blast-radius audit, and stdio MCP server.",
+  "license": "MIT",
+  "author": "Chethan Kumar Jagadish Ulavi",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Chethankumar443/CodeAtlas-.git"
+  },
+  "bin": {
+    "codeatlas": "./bin/codeatlas.js"
+  },
+  "files": [
+    "bin",
+    "scripts",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node ./scripts/postinstall.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "keywords": [
+    "codeatlas",
+    "cli",
+    "tui",
+    "mcp",
+    "code-graph",
+    "sqlite",
+    "ai-agents",
+    "local-first"
+  ]
+}
